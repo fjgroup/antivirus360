@@ -12,6 +12,7 @@ htmlcov/
 php-ast-worker/vendor/
 
 # Runtime data (never commit customer content or malware samples)
+.tmp-*
 *.log
 *.sqlite
 *.db
