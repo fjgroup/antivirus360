@@ -8,7 +8,9 @@ from antivirus360.scanner import Scanner
 
 
 def _daemon(tmp_path: Path) -> Daemon:
-    scanner = Scanner(ScannerConfig(enable_yara=False, enable_php_ast=False))
+    scanner = Scanner(
+        ScannerConfig(enable_yara=False, enable_php_ast=False, virtual_root=tmp_path / "virtual")
+    )
     config = DaemonConfig(socket_path=tmp_path / "daemon.sock", state_db=tmp_path / "state.db")
     return Daemon(config, scanner)
 
@@ -27,12 +29,41 @@ def test_ping_and_status(tmp_path: Path) -> None:
         daemon.state.close()
 
 
-def test_scan_requires_root(tmp_path: Path) -> None:
+def test_scan_rejects_path_outside_site_for_non_root(tmp_path: Path) -> None:
     daemon = _daemon(tmp_path)
     try:
         response = daemon.dispatch({"cmd": "scan", "path": str(tmp_path)}, peer_uid=1000)
         assert not response["ok"]
         assert "no autorizado" in response["error"]
+    finally:
+        daemon.state.close()
+
+
+def test_scan_allows_site_owner_and_denies_stranger(tmp_path: Path, monkeypatch) -> None:
+    site_root = tmp_path / "virtual" / "site1"
+    (site_root / "shadow" / "var" / "www" / "html").mkdir(parents=True)
+    target = site_root / "shadow" / "var" / "www" / "html" / "index.php"
+    target.write_text("<?php echo 1;", encoding="utf-8")
+    monkeypatch.setattr("antivirus360.daemon.server._path_uid", lambda path: 1234)
+    daemon = _daemon(tmp_path)
+    try:
+        denied = daemon.dispatch({"cmd": "scan", "path": str(target)}, peer_uid=1000)
+        assert not denied["ok"]
+        allowed = daemon.dispatch({"cmd": "scan", "path": str(target)}, peer_uid=1234)
+        assert allowed["ok"]
+    finally:
+        daemon.state.close()
+
+
+def test_incidents_requires_owned_site(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "virtual" / "site1" / "shadow").mkdir(parents=True)
+    monkeypatch.setattr("antivirus360.daemon.server._path_uid", lambda path: 1234)
+    daemon = _daemon(tmp_path)
+    try:
+        assert not daemon.dispatch({"cmd": "incidents", "site": "site1"}, peer_uid=1000)["ok"]
+        assert daemon.dispatch({"cmd": "incidents", "site": "site1"}, peer_uid=1234)["ok"]
+        assert not daemon.dispatch({"cmd": "incidents"}, peer_uid=1234)["ok"]
+        assert daemon.dispatch({"cmd": "incidents"}, peer_uid=0)["ok"]
     finally:
         daemon.state.close()
 
@@ -55,7 +86,7 @@ def test_incidents_and_unknown_command(tmp_path: Path) -> None:
         daemon.state.record_incident(
             path="/x.php", action="review", severity="high", rule_ids=["R"], site="site1"
         )
-        incidents = daemon.dispatch({"cmd": "incidents", "site": "site1"}, peer_uid=1000)
+        incidents = daemon.dispatch({"cmd": "incidents", "site": "site1"}, peer_uid=0)
         assert incidents["data"][0]["path"] == "/x.php"
         assert daemon.dispatch({"cmd": "nope"}, peer_uid=0)["ok"] is False
     finally:

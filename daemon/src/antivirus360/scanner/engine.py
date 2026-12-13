@@ -135,7 +135,9 @@ class Scanner:
         text = data.decode("utf-8", "replace")
         findings.extend(scan_text(text, kind))
 
-        if kind == "php" and self._php is not None:
+        # Only real PHP files contain an open tag; .inc/.tpl may be C headers or HTML.
+        has_php_tag = b"<?php" in data.lower() or b"<?=" in data
+        if kind == "php" and has_php_tag and self._php is not None:
             try:
                 ast = self._php.analyze(data, path=str(path))
                 findings.extend(_ast_findings(ast))

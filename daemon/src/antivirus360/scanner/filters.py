@@ -24,6 +24,8 @@ SPECIAL_NAMES = {".htaccess", ".user.ini"}
 DOC_EXTENSIONS = {
     ".md", ".txt", ".rst", ".json", ".lock", ".yml", ".yaml", ".ini", ".conf", ".log", ".xml",
 }
+# Archivos comprimidos: los gestiona ClamAV, no se interpretan como texto.
+ARCHIVE_EXTENSIONS = {".zip", ".gz", ".tar", ".rar", ".7z", ".bz2", ".xz"}
 # Contenedores donde PHP es un webshell camuflado, no un backup/script legítimo.
 MEDIA_EXTENSIONS = {
     ".jpg", ".jpeg", ".png", ".gif", ".ico", ".bmp", ".webp", ".svg",
@@ -78,6 +80,9 @@ class FileFilter:
             return FilterDecision(True, "html")
         if suffix == ".xml":
             return FilterDecision(True, "xml")
+
+        if suffix in ARCHIVE_EXTENSIONS:
+            return FilterDecision(False, "other", "archive (delegado a ClamAV)")
 
         if suffix in DOC_EXTENSIONS:
             stripped = head.lstrip().lower()

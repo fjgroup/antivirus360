@@ -39,10 +39,11 @@ rule A360_PHP_Decoder_Sink
         remediation = "surgical"
         family = "obfuscated_backdoor"
     strings:
-        $decoder = /(base64_decode|gzinflate|gzuncompress|str_rot13|hex2bin|convert_uudecode)\s*\(/ nocase
-        $sink = /(eval|assert|create_function)\s*\(/ nocase
+        // Proximidad real dentro de la misma sentencia, en ambos órdenes.
+        $forward = /(base64_decode|gzinflate|gzuncompress|str_rot13|hex2bin|convert_uudecode)\s*\([^;]{0,250}(eval|assert|create_function)\s*\(/ nocase
+        $backward = /(eval|assert|create_function)\s*\([^;]{0,250}(base64_decode|gzinflate|gzuncompress|str_rot13|hex2bin|convert_uudecode)\s*\(/ nocase
     condition:
-        all of them
+        any of them
 }
 
 rule A360_PHP_Variable_Function_Request
@@ -80,7 +81,8 @@ rule A360_PHP_Preg_Replace_E
         remediation = "surgical"
         family = "backdoor"
     strings:
-        $a = /preg_replace\s*\(\s*["'][^"']*\/e/
+        // /e debe ser modificador al final del patrón, no parte de "</em>".
+        $a = /preg_replace\s*\(\s*["'][^"'\n]*\/e[a-z]*["']/ nocase
     condition:
         $a
 }
@@ -115,5 +117,8 @@ rule A360_PHP_Disguised_In_Image
         $jpeg = { FF D8 FF }
         $png = { 89 50 4E 47 }
     condition:
-        ($php or $php_short) and ($gif or $jpeg or $png)
+        // La magia de imagen debe estar al inicio y PHP después: un .php normal
+        // que menciona "GIF89a" en su código no es un webshell camuflado.
+        ($php or $php_short) and not ($php at 0) and not ($php_short at 0)
+        and (($gif at 0) or ($jpeg at 0) or ($png at 0))
 }

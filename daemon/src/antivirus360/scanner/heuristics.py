@@ -69,9 +69,10 @@ _SUPERGLOBAL = r"\$_(?:POST|GET|REQUEST|COOKIE|FILES)"
 _DECODER = r"(?:base64_decode|gzinflate|gzuncompress|gzdecode|str_rot13|hex2bin|convert_uudecode|strrev)"
 # Sinks acotados: una llamada real (con paréntesis) o un include/require.
 # Evita falsos positivos como la cadena 'execute' o un require_once lejano.
+_NAME_BOUNDARY = r"(?<![\w$>:])"
 _SINK_CALL = (
-    r"(?:eval|assert|system|exec|shell_exec|passthru|popen|proc_open)\s*\("
-    r"|(?:include|include_once|require|require_once)\b"
+    rf"{_NAME_BOUNDARY}(?:eval|assert|system|exec|shell_exec|passthru|popen|proc_open)\s*\("
+    rf"|{_NAME_BOUNDARY}(?:include|include_once|require|require_once)\b"
 )
 
 _PHP_RULES: tuple[tuple[str, re.Pattern[str], str, Severity, Remediation, str], ...] = (
@@ -167,8 +168,8 @@ _PHP_RULES: tuple[tuple[str, re.Pattern[str], str, Severity, Remediation, str], 
 
 # Ventanas acotadas dentro de la misma sentencia ([^;]): precisión y rendimiento.
 _COMBO_DECODER_SINK = re.compile(
-    rf"(?:eval|assert|create_function)\s*\([^;]{{0,250}}{_DECODER}"
-    rf"|{_DECODER}[^;]{{0,250}}(?:eval|assert|create_function)\s*\(",
+    rf"{_NAME_BOUNDARY}(?:eval|assert|create_function)\s*\([^;]{{0,250}}{_DECODER}"
+    rf"|{_DECODER}[^;]{{0,250}}{_NAME_BOUNDARY}(?:eval|assert|create_function)\s*\(",
     re.IGNORECASE,
 )
 _COMBO_SUPERGLOBAL_SINK = re.compile(
@@ -339,7 +340,7 @@ def scan_php(text: str) -> list[Finding]:
             _make(
                 "A360-PHP-CHR-CHAIN",
                 "Cadena construida con chr()",
-                Severity.MEDIUM,
+                Severity.LOW,
                 Remediation.REVIEW,
                 _line_at(text, match.start()),
                 _snippet(text, match.start()),
@@ -440,7 +441,7 @@ def _long_line_findings(text: str) -> list[Finding]:
                 _make(
                     "A360-PHP-VERY-LONG-LINE",
                     "Línea extremadamente larga",
-                    Severity.MEDIUM,
+                    Severity.LOW,
                     Remediation.REVIEW,
                     number,
                     line[:80] + "...",

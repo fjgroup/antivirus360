@@ -24,7 +24,6 @@ from ..scanner import Scanner
 from ..watchdog import Monitor
 
 MAX_REQUEST = 1024 * 1024
-PRIVILEGED_COMMANDS = {"scan", "shutdown"}
 
 
 @dataclass
@@ -69,16 +68,23 @@ class Daemon:
                     "memory_rss_kb": _rss_kb(),
                 },
             }
-        if command in PRIVILEGED_COMMANDS and peer_uid != 0:
+        if command == "shutdown" and peer_uid != 0:
             return {"ok": False, "error": "no autorizado"}
         if command == "scan":
             path = request.get("path")
             if not isinstance(path, str) or not path:
                 return {"ok": False, "error": "falta path"}
+            resolved = SitePathResolver(self.scanner.config.virtual_root).resolve(path)
+            if not self._authorized_for_site(resolved.site, peer_uid):
+                return {"ok": False, "error": "no autorizado"}
             report = self.scanner.scan(Path(path))
             return {"ok": True, "data": report.to_dict()}
         if command == "incidents":
             site = request.get("site")
+            if peer_uid != 0 and not isinstance(site, str):
+                return {"ok": False, "error": "site requerido"}
+            if isinstance(site, str) and not self._authorized_for_site(site, peer_uid):
+                return {"ok": False, "error": "no autorizado"}
             try:
                 limit = min(int(request.get("limit", 50)), 500)
             except (TypeError, ValueError):
@@ -88,6 +94,15 @@ class Daemon:
         if command == "shutdown":
             return {"ok": True, "data": {"shutdown": True}}
         return {"ok": False, "error": f"comando desconocido: {command}"}
+
+    def _authorized_for_site(self, site: str, peer_uid: int) -> bool:
+        """root may act anywhere; other users only on sites they own."""
+        if peer_uid == 0:
+            return True
+        if not site:
+            return False
+        root = Path(self.scanner.config.virtual_root) / site
+        return any(_path_uid(root / layer) == peer_uid for layer in ("shadow", "fst"))
 
     def watchdog_status(self) -> dict[str, Any]:
         running = bool(self._watch_thread and self._watch_thread.is_alive())
@@ -251,6 +266,13 @@ def run_daemon(config: DaemonConfig, scanner: Scanner) -> None:
 async def _send(writer: asyncio.StreamWriter, response: dict[str, Any]) -> None:
     writer.write(json.dumps(response, ensure_ascii=False).encode("utf-8") + b"\n")
     await writer.drain()
+
+
+def _path_uid(path: Path) -> int | None:
+    try:
+        return path.stat().st_uid
+    except OSError:
+        return None
 
 
 def _rss_kb() -> int | None:

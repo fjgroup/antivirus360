@@ -1,0 +1,8 @@
+vars: {}
+help: >-
+  Antivirus360 muestra el estado del motor de seguridad y los últimos incidentes
+  registrados en este sitio. La limpieza quirúrgica se apoya en el Vault, que
+  permite revertir cualquier cambio.
+tagline: >-
+  Estado de protección y últimos incidentes de seguridad del sitio.
+title: Antivirus360

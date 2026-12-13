@@ -126,6 +126,10 @@ flowchart LR
 - Configurar **CrowdSec + `nftables`** (Nivel A de WebShield) y evaluar/probar el proxy inverso de desafío JS Proof-of-Work (Nivel B) en el laboratorio.
 
 ### Fase 5 — Integración en Panel ApisCP (PHP + UI Cliente) (Semanas 9–10)
+
+> **Estado (13-dic-2026): en curso, base validada en el laboratorio.**
+> Entregado: `Antivirus360_Module` (`Module_Skeleton`) con métodos `status`, `incidents`, `scan` y `daemon_status` que hablan con el daemon por `stream_socket_client` sobre el Unix Socket (sin shell, sin BD, sin acceso directo al filesystem); autorización por sitio en el daemon (`SO_PEERCRED` + propiedad de `shadow`/`fst`); app `apps/antivirus360/` con `Page extends Page_Container`, `application.yml` y vista Blade; enlace en `config/custom/templates/menu/site.php`.
+> Validado en `192.168.1.101`: `cpcmd -d mydomain.test antivirus360_status`, `antivirus360_incidents` y `antivirus360_scan` (escaneo de `fst/var/www`); la vista Blade compila y el PHP compilado pasa `php -l`. Pendiente: validación visual del ícono, acciones de escritura (restaurar/whitelist) y vista de administrador.
 - Escribir `Antivirus360_Module` (`Module_Skeleton`) en PHP con autenticación HMAC sobre Unix Socket y aislamiento estricto por `siteXX`.
 - Registrar el ícono y enlace en el sidebar de ApisCP (`config/custom/templates/site.php` y `admin.php`).
 - Construir las vistas Laravel Blade (`/apps/antivirus360`): Dashboard, Incidentes con visor de *diff*, Restauración en 1 clic, Gestión de Whitelist y Botón de Escaneo.
