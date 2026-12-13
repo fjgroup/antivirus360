@@ -1,0 +1,80 @@
+# 03. Defensa Proactiva, WAF con Virtual Patching y WebShield
+
+Además de limpiar archivos ya infectados, para acercarnos a **Imunify360** necesitamos capas preventivas que detengan la infección *antes* de que ocurra o *en el momento* en que el atacante intenta explotar un plugin vulnerable.
+
+---
+
+## 1. Monitoreo en Tiempo Real (`fanotify`)
+
+A diferencia de `inotify` (que requiere crear miles de *watches* recursivos y consume mucha memoria si hay cientos de cuentas), **`fanotify`** monitorea un punto de montaje o árbol completo con un único descriptor en el kernel.
+
+### Diseño del Watchdog (`antivirus360-watchdog`)
+1. **Eventos Monitoreados:**
+   - Se utiliza `FAN_CLOSE_WRITE` sobre `/home/virtual` filtrando en memoria las rutas que coincidan con `^/home/virtual/site\d+/shadow/(var/www|tmp|var/tmp)/` (y `/tmp`, `/var/tmp` globales).
+   - *¿Por qué `FAN_CLOSE_WRITE` y no `FAN_OPEN_PERM` global?* Bloquear de forma síncrona (`FAN_OPEN_PERM`) cada lectura de PHP bajo alta concurrencia puede generar cuellos de botella o deadlocks si el demonio se reinicia. Se reserva `FAN_OPEN_PERM` únicamente de forma opcional para directorios críticos de subidas (`wp-content/uploads`) si el administrador activa el modo estricto.
+2. **Cola de Prioridad y *Debouncing*:**
+   - Si un usuario actualiza WordPress o instala un tema con 1.200 archivos, el watchdog agrupa eventos por `(path, timestamp)` con un debounce de 150 ms y los procesa en un *pool* de workers asíncronos priorizando extensiones ejecutables (`.php`, `.phtml`, `.htaccess`, `.js`).
+3. **Respuesta en Milisegundos:**
+   - Un archivo PHP malicioso subido vía un formulario vulnerable se detecta y neutraliza (limpieza quirúrgica o cuarentena) en **< 200 ms** tras cerrarse el descriptor de escritura.
+
+---
+
+## 2. Defensa Proactiva en Tiempo de Ejecución PHP (Equivalente a Proactive Defense)
+
+Imunify360 intercepta llamadas peligrosas dentro de la máquina virtual Zend de PHP. Nosotros logramos el equivalente de código abierto combinando **Snuffleupagus** y políticas de PHP-FPM en ApisCP.
+
+### 2.1. Snuffleupagus (Extensión Zend en C)
+Se compila `snuffleupagus.so` contra las versiones de PHP instaladas en el servidor ApisCP (ej. PHP 8.1, 8.2, 8.3) y se carga mediante `.ini` con reglas globales administradas por Antivirus360 (`/etc/antivirus360/snuffleupagus.rules`):
+
+- **Matar clases enteras de vulnerabilidades zero-day:**
+  - Bloqueo/firma HMAC automática de `unserialize()` (neutraliza ataques de *PHP Object Injection* en plugins de WordPress/WooCommerce).
+  - Bloqueo de `eval()` con listas negras/blancas o restricción de funciones ejecutables dentro de `eval()`.
+  - Bloqueo de `mail()` abusivo o con parámetros manipulados (anti-spam desde scripts comprometidos).
+  - Protección automática de cookies (`HttpOnly`, `SameSite`).
+- **Virtual Patching a nivel de función PHP:**
+  - Bloqueo de `system()`, `exec()`, `shell_exec()`, `passthru()`, `proc_open()` cuando el script invocador reside en rutas de escritura pública (`*/wp-content/uploads/*`, `*/tmp/*`, `*/cache/*`) o cuando el argumento contiene patrones de inyección de comandos (`|`, `;`, `` ` ``, `curl`, `wget`).
+- **Modo Simulación vs Modo Bloqueo:**
+  - Cada regla soporta `.simulation()` (solo registra en syslog/journald para nuestro daemon sin romper apps legítimas) antes de pasar a `.drop()` en producción.
+- **Telemetría hacia `antivirus360d`:**
+  - Un lector de `journald` / syslog en `antivirus360d` captura los eventos `[snuffleupagus]` en tiempo real, los atribuye al `siteXX` correspondiente por ruta y los muestra en el panel del cliente como **"Ataque Proactivo Bloqueado"** (disparando opcionalmente un escaneo quirúrgico inmediato del archivo involucrado).
+
+### 2.2. Endurecimiento de Directorios de Subidas
+Complementario a Snuffleupagus, generamos una directiva Apache segura (compatible con `htrebuild` de ApisCP) que prohíbe la ejecución directa de intérpretes PHP dentro de `wp-content/uploads`, `wp-content/cache`, `images/` (Joomla) y `storage/app/public`, mitigando el 80% de webshells subidos por formularios de contacto o editores WYSIWYG.
+
+---
+
+## 3. WAF y Virtual Patching (ModSecurity)
+
+ApisCP ya integra **ModSecurity** con **OWASP Core Rule Set (CRS)**. El problema de CRS genérico es que no cubre exploits específicos recién salidos para un plugin concreto de WordPress (ej. *Elementor*, *Contact Form 7*, *WooCommerce*) hasta que alguien escribe la regla.
+
+### Arquitectura de Virtual Patching Propia:
+1. **Directorio Drop-In Compatible con ApisCP:**
+   - Las reglas personalizadas se colocan en `/etc/httpd/modsecurity.d/antivirus360/` (incluidas por Apache sin editar los archivos base gestionados por ApisCP).
+2. **Motor de Reglas y Feeds CVE:**
+   - `antivirus360d` mantiene un repositorio versionado de reglas ModSecurity (`rules/modsecurity/`) estructuradas por CVE/plugin:
+     - Bloqueo de rutas administrativas expuestas o abuso de `xmlrpc.php`, `wp-login.php` (fuerza bruta), enumeración de usuarios (`?author=1`, `/wp-json/wp/v2/users` configurable por sitio).
+     - Reglas específicas de *Virtual Patching* (parámetros HTTP, payloads JSON/REST, subida de archivos arbitrarios `action=...`).
+   - **Sincronización automatizada:** Un actualizador diario descarga definiciones curadas (propias + feeds públicos de reglas ModSecurity/CVE compatibles) y valida con `httpd -t` antes de hacer `systemctl reload httpd` (si falla la prueba de sintaxis, revierte automáticamente la regla defectuosa).
+3. **Gestión de Falsos Positivos por Sitio (`siteXX`):**
+   - El cliente o administrador puede desactivar un ID de regla ModSecurity (`SecRuleRemoveById`) únicamente para su dominio/ruta desde el panel UI de Antivirus360, generando un include específico en la configuración custom del sitio en ApisCP.
+
+---
+
+## 4. Equivalente a WebShield (Mitigación de Bots, L7 DDoS y Desafío JS)
+
+Imunify360 usa un proxy inverso para presentar un desafío JavaScript o CAPTCHA antes de saturar PHP-FPM. En un servidor ApisCP podemos implementarlo de forma limpia y progresiva en dos niveles:
+
+### Nivel A — Filtrado Rápido en Kernel + CrowdSec (Recomendado para Fase Inicial)
+- **`CrowdSec` + `nftables` Bouncer:**
+  - Lee los logs de Apache, ModSecurity, SSH, Dovecot/Postfix y Snuffleupagus.
+  - Detecta escáneres de vulnerabilidades, fuerza bruta distribuida y scraping agresivo.
+  - Aplica baneos temporales directamente en **`nftables`** (ipsets en kernel, consumo mínimo de CPU) e integra listas comunitarias de IPs maliciosas conocidas, coordinado con el módulo `shield` / Fail2ban nativo de ApisCP sin duplicar bloqueos conflictivos.
+
+### Nivel B — Proxy Inverso con Desafío JS Invisible (*Proof-of-Work*)
+- Para replicar exactamente la experiencia "Checking your browser" / desafío JS invisible de WebShield en sitios bajo ataque L7:
+  - Se coloca un proxy ligero en Go o Rust (por ejemplo **Nginx + módulo Lua/JS Challenge** o **Anubis** / proxy inverso propio en puerto 80/443 reenviando a Apache en `127.0.0.1:8080`, o activado dinámicamente por dominio/IP sospechosa).
+  - **Flujo del Desafío:**
+    1. Si una IP supera un umbral de peticiones a rutas dinámicas (`wp-login.php`, `xmlrpc.php`, búsqueda `?s=`) o tiene baja reputación en CrowdSec, el proxy responde HTTP `200`/`429` con una página HTML ligera y un **desafío criptográfico SHA-256 (*Proof-of-Work*) en JavaScript**.
+    2. Un navegador real resuelve el desafío en ~50–150 ms de forma transparente, recibe una cookie firmada HMAC válida por 24 horas y pasa normalmente a Apache/ApisCP.
+    3. Bots simples (`curl`, `python-requests`, botnets HTTP sin motor JS) quedan bloqueados en el proxy sin consumir ni un solo worker de PHP-FPM ni consultas a MariaDB.
+  - *(Nota: En servidores ApisCP donde Nginx no esté como proxy frontend por defecto, se recomienda comenzar con Nivel A — CrowdSec + `nftables` + ModSecurity — y habilitar Nivel B como servicio proxy opcional por puerto o en un nodo/VIP de prueba en VirtualBox `192.168.1.101`).*

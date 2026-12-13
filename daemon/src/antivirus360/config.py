@@ -1,0 +1,53 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .models import Severity
+
+
+DEFAULT_EXCLUDED_DIRS = (
+    ".git",
+    ".svn",
+    ".hg",
+    "node_modules",
+    "__pycache__",
+    ".venv",
+    "venv",
+    ".idea",
+    ".vscode",
+)
+
+
+@dataclass
+class ScannerConfig:
+    max_file_size: int = 10 * 1024 * 1024
+    include_hidden: bool = False
+    follow_symlinks: bool = False
+    enable_yara: bool = True
+    enable_php_ast: bool = True
+    php_binary: str = "php"
+    php_worker: Path | None = None
+    php_timeout: float = 30.0
+    rules_dir: Path | None = None
+    min_severity: Severity = Severity.INFO
+    excluded_dirs: tuple[str, ...] = DEFAULT_EXCLUDED_DIRS
+    exclude_globs: tuple[str, ...] = field(default_factory=tuple)
+    virtual_root: Path = Path("/home/virtual")
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ScannerConfig":
+        known = {field_name for field_name in cls.__dataclass_fields__}
+        clean: dict[str, Any] = {}
+        for key, value in data.items():
+            if key not in known:
+                continue
+            if key in {"php_worker", "rules_dir", "virtual_root"} and value:
+                value = Path(value)
+            elif key == "min_severity":
+                value = Severity.parse(value)
+            elif key in {"excluded_dirs", "exclude_globs"}:
+                value = tuple(value)
+            clean[key] = value
+        return cls(**clean)

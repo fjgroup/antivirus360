@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# PHP / Composer
+php-ast-worker/vendor/
+
+# Runtime data (never commit customer content or malware samples)
+*.log
+*.sqlite
+*.db
+vault/
+quarantine/
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
