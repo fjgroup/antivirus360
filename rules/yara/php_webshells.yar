@@ -40,8 +40,9 @@ rule A360_PHP_Decoder_Sink
         family = "obfuscated_backdoor"
     strings:
         // Proximidad real dentro de la misma sentencia, en ambos órdenes.
-        $forward = /(base64_decode|gzinflate|gzuncompress|str_rot13|hex2bin|convert_uudecode)\s*\([^;]{0,250}(eval|assert|create_function)\s*\(/ nocase
-        $backward = /(eval|assert|create_function)\s*\([^;]{0,250}(base64_decode|gzinflate|gzuncompress|str_rot13|hex2bin|convert_uudecode)\s*\(/ nocase
+        // Sin assert: $this->assert() de los tests es legítimo.
+        $forward = /(base64_decode|gzinflate|gzuncompress|str_rot13|hex2bin|convert_uudecode)\s*\([^;]{0,250}(eval|create_function)\s*\(/ nocase
+        $backward = /(eval|create_function)\s*\([^;]{0,250}(base64_decode|gzinflate|gzuncompress|str_rot13|hex2bin|convert_uudecode)\s*\(/ nocase
     condition:
         any of them
 }
