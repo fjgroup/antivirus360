@@ -115,8 +115,11 @@ flowchart LR
 
 ### Fase 4 — Defensa Proactiva, WAF y WebShield (Semanas 7–8)
 
-> **Estado (13-dic-2026): WAF validado en el laboratorio.**
-> Entregado: reglas de Virtual Patching (`rules/modsecurity/antivirus360.conf`) instaladas en `/etc/httpd/modsecurity.d/` y verificadas con `httpd -t`; prueba real con el vhost del laboratorio: `/wp-content/uploads/evil.php` → **403** (bloqueado), ruta legítima → 404 (sin bloqueo). Reglas de Snuffleupagus redactadas (`rules/snuffleupagus/antivirus360.rules`) pendientes de compilar y validar. WebShield (CrowdSec / desafío JS) pendiente.
+> **Estado (13-dic-2026): Fase 4 validada en el laboratorio (Nivel A).**
+> - **WAF/Virtual Patching:** reglas en `/etc/httpd/modsecurity.d/antivirus360.conf`, `httpd -t` OK. Prueba real: `/wp-content/uploads/evil.php` → **403**, ruta legítima → 404 sin bloqueo.
+> - **Snuffleupagus:** compilado e instalado contra PHP 8.4 (`/usr/lib64/20240924/snuffleupagus.so`). Validado: `system()` desde `wp-content/uploads/` se aborta; el mismo código fuera de uploads se ejecuta. Reglas en `rules/snuffleupagus/antivirus360.rules` (opciones agresivas como `unserialize_hmac`, `readonly_exec` y `global_strict` quedan opt-in).
+> - **WebShield Nivel A:** jaula Fail2ban `antivirus360-modsec` (`deploy/fail2ban/`) sobre Apache + firewalld/nftables. Filtro verificado contra líneas reales de ModSecurity; acción de baneo verificada en el ipset. Fail2ban ignora la IP local por diseño (`ignoreself`). CrowdSec no está instalado en el laboratorio (alternativa documentada).
+> - **Pendiente:** WebShield Nivel B (proxy con desafío JS Proof-of-Work) y despliegue en producción.
 > **Nota del laboratorio:** Apache estaba caído porque Passenger requería `libcgroup.so.2` y el sistema tiene la ABI 3; se resolvió con un enlace de compatibilidad `libcgroup.so.2 -> libcgroup.so.3` en `192.168.1.101`. Revisar este punto en el VPS de producción.
 - Compilar e integrar **Snuffleupagus** en las versiones PHP de ApisCP (iniciando en modo `.simulation()` para verificar 0 falsos positivos en WordPress/Joomla antes de pasar a `.drop()`).
 - Configurar el directorio drop-in de **Virtual Patching** en ModSecurity y el colector de logs para `antivirus360d`.

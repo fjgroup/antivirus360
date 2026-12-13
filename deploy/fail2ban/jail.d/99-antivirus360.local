@@ -1,0 +1,11 @@
+# Antivirus360 - WebShield Nivel A (baneo de IPs que disparan el WAF)
+# Instalar en /etc/fail2ban/jail.d/99-antivirus360.local
+
+[antivirus360-modsec]
+enabled  = true
+filter   = antivirus360-modsec
+logpath  = /var/log/httpd/error_log
+maxretry = 3
+findtime = 600
+bantime  = 3600
+ignoreip = 127.0.0.1/8 ::1
