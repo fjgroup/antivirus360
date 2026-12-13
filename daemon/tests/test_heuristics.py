@@ -57,6 +57,27 @@ def test_htaccess_injection_detected(fixtures_dir: Path) -> None:
     assert "A360-HTACCESS-REWRITE-EXTERNAL" in rules
 
 
+def test_php_redirector_detected(fixtures_dir: Path) -> None:
+    rules = {f.rule_id for f in scan_text(_read(fixtures_dir, "php", "redirector.php"), "php")}
+
+    assert "A360-REDIR-PHP-CONDITIONAL" in rules
+
+
+def test_js_redirector_detected(fixtures_dir: Path) -> None:
+    rules = {f.rule_id for f in scan_text(_read(fixtures_dir, "js", "redirector.js"), "js")}
+
+    assert "A360-REDIR-JS-CONDITIONAL" in rules
+
+
+def test_htaccess_conditional_redirect_detected(fixtures_dir: Path) -> None:
+    rules = {
+        f.rule_id
+        for f in scan_text(_read(fixtures_dir, "htaccess_redirect", ".htaccess"), "htaccess")
+    }
+
+    assert "A360-HTACCESS-CONDITIONAL-REWRITE" in rules
+
+
 def test_clean_php_has_no_findings(fixtures_dir: Path) -> None:
     assert scan_text(_read(fixtures_dir, "clean", "clean_theme.php"), "php") == []
 

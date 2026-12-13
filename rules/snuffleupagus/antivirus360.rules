@@ -1,30 +1,31 @@
 # Antivirus360 - Snuffleupagus (hardening PHP en tiempo de ejecución)
-# Requiere compilar e instalar snuffleupagus.so contra la versión de PHP de ApisCP.
-# Validar SIEMPRE en modo simulación antes de aplicar .drop().
+# Instalar en /etc/antivirus360/snuffleupagus.rules
+# Clave única por servidor (el instalador debe generarla):
+# sp.global.secret_key("CAMBIAR_POR_32_BYTES_ALEATORIOS");
 
-sp.global_strict_mode = 1
+# Defaults seguros tomados del ruleset oficial de Snuffleupagus
+sp.harden_random.enable();
+sp.cookie.name("PHPSESSID").samesite("lax");
+sp.auto_cookie_secure.enable();
 
-# Cookies y sesiones
-sp.cookie_encryption_key = "CAMBIA_ESTA_CLAVE_32_BYTES"
-sp.cookie_samesite = "Strict"
-sp.cookie_httponly = 1
-sp.cookie_secure = 1
+# mail()/mb_send_mail(): bloqueo de parámetros adicionales inyectables
+sp.disable_function.function("mail").param("additional_params").value_r("\\-").drop();
+sp.disable_function.function("mb_send_mail").param("additional_params").value_r("\\-").drop();
 
-# Protección de unserialize() contra inyección de objetos
-sp.unserialize_hmac_key = "CAMBIA_ESTA_CLAVE_HMAC"
+# Virtual patching: ejecución de comandos desde directorios de escritura pública
+sp.disable_function.function("system").filename_r("^/home/virtual/site[0-9]+/fst/var/www/.*/(?:uploads|images|cache)/").drop();
+sp.disable_function.function("exec").filename_r("^/home/virtual/site[0-9]+/fst/var/www/.*/(?:uploads|images|cache)/").drop();
+sp.disable_function.function("shell_exec").filename_r("^/home/virtual/site[0-9]+/fst/var/www/.*/(?:uploads|images|cache)/").drop();
+sp.disable_function.function("passthru").filename_r("^/home/virtual/site[0-9]+/fst/var/www/.*/(?:uploads|images|cache)/").drop();
+sp.disable_function.function("proc_open").filename_r("^/home/virtual/site[0-9]+/fst/var/www/.*/(?:uploads|images|cache)/").drop();
+sp.disable_function.function("popen").filename_r("^/home/virtual/site[0-9]+/fst/var/www/.*/(?:uploads|images|cache)/").drop();
 
-# Ejecución de comandos desde rutas de escritura pública
-sp.disable_function.function("system").filename_matches("^/home/virtual/site[0-9]+/fst/var/www/.*/(?:uploads|images|cache)/").drop();
-sp.disable_function.function("exec").filename_matches("^/home/virtual/site[0-9]+/fst/var/www/.*/(?:uploads|images|cache)/").drop();
-sp.disable_function.function("shell_exec").filename_matches("^/home/virtual/site[0-9]+/fst/var/www/.*/(?:uploads|images|cache)/").drop();
-sp.disable_function.function("passthru").filename_matches("^/home/virtual/site[0-9]+/fst/var/www/.*/(?:uploads|images|cache)/").drop();
-sp.disable_function.function("proc_open").filename_matches("^/home/virtual/site[0-9]+/fst/var/www/.*/(?:uploads|images|cache)/").drop();
+# Inclusión de archivos desde directorios de escritura pública
+sp.disable_function.function("include").filename_r("^/home/virtual/site[0-9]+/fst/var/www/.*/(?:uploads|images|cache)/").drop();
+sp.disable_function.function("require").filename_r("^/home/virtual/site[0-9]+/fst/var/www/.*/(?:uploads|images|cache)/").drop();
 
-# Inclusión de archivos desde directorios de subida
-sp.disable_function.function("include").filename_matches("^/home/virtual/site[0-9]+/fst/var/www/.*/(?:uploads|images|cache)/").drop();
-sp.disable_function.function("require").filename_matches("^/home/virtual/site[0-9]+/fst/var/www/.*/(?:uploads|images|cache)/").drop();
-
-# Endurecimiento general (simulación primero)
-sp.disable_function.function("eval").simulation();
-sp.disable_function.function("create_function").drop();
-sp.disable_function.function("mail").param("additional_headers").value_rx("(?i)(?:bcc|cc|content-type):.*(?:\\r|\\n)").drop();
+# Opciones que requieren validación por aplicación (opt-in, NO activar a ciegas):
+# sp.unserialize_hmac.enable();   # puede romper plugins con datos serializados previos
+# sp.readonly_exec.enable();      # puede romper apps que escriben y ejecutan archivos
+# sp.global_strict.enable();      # strict_types global: cambia la semántica de las apps
+# sp.disable_function.function("eval").simulation();

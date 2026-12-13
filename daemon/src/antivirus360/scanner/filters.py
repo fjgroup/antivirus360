@@ -20,6 +20,12 @@ PHP_EXTENSIONS = {
 
 TEXT_EXTENSIONS = {".js", ".html", ".htm", ".shtml", ".xhtml", ".xml", ".css"}
 SPECIAL_NAMES = {".htaccess", ".user.ini"}
+# Contenedores donde PHP es un webshell camuflado, no un backup/script legítimo.
+MEDIA_EXTENSIONS = {
+    ".jpg", ".jpeg", ".png", ".gif", ".ico", ".bmp", ".webp", ".svg",
+    ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".zip", ".gz", ".tar", ".rar", ".7z",
+    ".mp3", ".mp4", ".avi", ".mov",
+}
 
 WEB_EXTENSIONS = PHP_EXTENSIONS | TEXT_EXTENSIONS
 
@@ -70,7 +76,11 @@ class FileFilter:
             return FilterDecision(True, "xml")
 
         if b"<?php" in head.lower() or b"<?=" in head:
-            return FilterDecision(True, "php_disguised", "PHP code in a non-PHP file")
+            if suffix in MEDIA_EXTENSIONS or _is_binary(head):
+                return FilterDecision(True, "php_disguised", "PHP code in a binary/media file")
+            # Backups (.php.old), scripts sin extensión (artisan) o texto: se
+            # escanean como PHP normal, sin disparar la alarma de camuflaje.
+            return FilterDecision(True, "php", "PHP code in a text/backup/extensionless file")
 
         if suffix in TEXT_EXTENSIONS:
             if _is_binary(head):

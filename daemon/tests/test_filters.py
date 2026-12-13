@@ -44,6 +44,26 @@ def test_php_hidden_in_image_is_scanned(tmp_path: Path) -> None:
     assert decision.kind == "php_disguised"
 
 
+def test_php_backup_is_scanned_as_php_not_disguised(tmp_path: Path) -> None:
+    path = tmp_path / "index.php.old"
+    path.write_text("<!DOCTYPE html>\n<?php echo 1; ?>", encoding="utf-8")
+
+    decision = FileFilter().decide(path)
+
+    assert decision.scan
+    assert decision.kind == "php"
+
+
+def test_php_cli_script_without_extension_is_scanned_as_php(tmp_path: Path) -> None:
+    path = tmp_path / "artisan"
+    path.write_text("#!/usr/bin/env php\n<?php echo 1;", encoding="utf-8")
+
+    decision = FileFilter().decide(path)
+
+    assert decision.scan
+    assert decision.kind == "php"
+
+
 def test_oversized_file_is_skipped(tmp_path: Path) -> None:
     path = tmp_path / "big.php"
     path.write_text("<?php " + "a" * 2048, encoding="utf-8")

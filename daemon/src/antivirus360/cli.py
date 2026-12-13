@@ -232,7 +232,8 @@ def _run_scan(args: argparse.Namespace) -> int:
                 path = Path(raw_path)
                 if not path.exists():
                     print(f"a360: no existe: {path}", file=sys.stderr)
-                    return 2
+                    exit_code = 2
+                    continue
                 progress = None if args.quiet or args.json else _progress_printer()
                 report = scanner.scan(path, progress=progress)
                 reports.append(report)
@@ -244,6 +245,8 @@ def _run_scan(args: argparse.Namespace) -> int:
         print(f"a360: {exc}", file=sys.stderr)
         return 2
 
+    if not reports:
+        return exit_code or 2
     payload: object = (
         [report.to_dict() for report in reports]
         if len(reports) > 1
