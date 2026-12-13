@@ -55,6 +55,29 @@ def test_scan_allows_site_owner_and_denies_stranger(tmp_path: Path, monkeypatch)
         daemon.state.close()
 
 
+def test_scan_lock_is_per_site(tmp_path: Path) -> None:
+    daemon = _daemon(tmp_path)
+    try:
+        assert daemon._acquire_scan("site1")
+        assert not daemon._acquire_scan("site1")
+        assert daemon._acquire_scan("site2")
+        daemon._release_scan("site1")
+        assert daemon._acquire_scan("site1")
+    finally:
+        daemon.state.close()
+
+
+def test_panel_service_user_is_trusted(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("antivirus360.daemon.server._uid_for_user", lambda name: 999)
+    daemon = _daemon(tmp_path)
+    try:
+        assert daemon.dispatch({"cmd": "incidents", "site": "site1"}, peer_uid=999)["ok"]
+        assert daemon.dispatch({"cmd": "incidents"}, peer_uid=999)["ok"]
+        assert daemon.dispatch({"cmd": "scan", "path": str(tmp_path)}, peer_uid=999)["ok"] is False
+    finally:
+        daemon.state.close()
+
+
 def test_incidents_requires_owned_site(tmp_path: Path, monkeypatch) -> None:
     (tmp_path / "virtual" / "site1" / "shadow").mkdir(parents=True)
     monkeypatch.setattr("antivirus360.daemon.server._path_uid", lambda path: 1234)

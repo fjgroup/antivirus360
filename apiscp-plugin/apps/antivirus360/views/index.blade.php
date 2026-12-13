@@ -7,7 +7,26 @@
     <div class="col-12">
         <h2 class="mb-3">Antivirus360</h2>
 
-        @if (empty($status))
+        @if (session('message'))
+            <div class="alert alert-success">{{ session('message') }}</div>
+        @endif
+        @if (session('error'))
+            <div class="alert alert-danger">{{ session('error') }}</div>
+        @endif
+
+        <form method="POST" action="{{ url()->current() }}/scan" class="mb-3">
+            <input type="hidden" name="_token" value="{{ \Session::get(\Auth_UI::CSRF_KEY, '') }}">
+            <button type="submit" class="btn btn-primary">
+                Escanear mi sitio
+            </button>
+            <span class="text-muted ml-2">Solo se analiza la carpeta de tu cuenta; un escaneo a la vez.</span>
+        </form>
+
+        @if (!empty($status['error']))
+            <div class="alert alert-warning">
+                Daemon de Antivirus360: {{ $status['error'] }}
+            </div>
+        @elseif (empty($status))
             <div class="alert alert-warning">
                 El daemon de Antivirus360 no está disponible o no respondió.
             </div>

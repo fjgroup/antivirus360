@@ -49,7 +49,7 @@ Un error común al crear herramientas para ApisCP es escanear rutas equivocadas 
 
 ### 3.1. `antivirus360d` (Demonio Central en Python)
 Corre como servicio `systemd` con privilegios de `root` (necesarios para `fanotify`, lectura entre sitios y gestión de `nftables`/ModSecurity), pero con el menor acoplamiento posible:
-- **API Interna sobre Unix Domain Socket** (`/run/antivirus360/daemon.sock`): No se expone a internet ni a puertos TCP públicos. Solo el grupo autorizado (`apnscp` / `root`) tiene permisos de lectura/escritura sobre el socket.
+- **API Interna sobre Unix Domain Socket** (`/.socket/antivirus360/daemon.sock`): No se expone a internet ni a puertos TCP públicos. `/.socket` es la ruta que ApisCP comparte con el jail del panel (como MySQL o PHP). El socket es `0660`; el grupo debe coincidir con el gid efectivo de los workers PHP-FPM del panel (en ApisCP suelen ser `apnscp:root`, por eso el grupo por defecto es `root`). La autorización real la hace el daemon por `SO_PEERCRED` (uid): root, el usuario del panel (`apnscp`) y el dueño de cada sitio.
 - **Planificador de Tareas:** Escaneos programados nocturnos (baja prioridad I/O con `ionice` y CPU con `nice`), actualización diaria de firmas YARA/ClamAV/Virtual Patches, y purga de snapshots expirados en el Vault.
 - **Gestor de Base de Datos Local:** SQLite en modo WAL (`/var/lib/antivirus360/state.db`) para almacenar:
   - Registro de incidentes (archivo, regla disparada, acción tomada: limpiado/restaurado/cuarentena, diff antes/después).

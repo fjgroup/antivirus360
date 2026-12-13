@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""Healthcheck de antivirus360d: comprueba que responde por su Unix socket.
+
+Salida: 0 si el daemon responde al ping, 1 en caso contrario.
+Se usa desde Monit/Argos para reiniciar el servicio si se cuelga.
+"""
+
+from __future__ import annotations
+
+import json
+import socket
+import sys
+
+DEFAULT_SOCKET = "/.socket/antivirus360/daemon.sock"
+
+
+def main(argv: list[str]) -> int:
+    socket_path = argv[1] if len(argv) > 1 else DEFAULT_SOCKET
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(5)
+            client.connect(socket_path)
+            client.sendall(b'{"cmd": "ping"}\n')
+            data = client.recv(65536)
+        response = json.loads(data)
+    except (OSError, ValueError):
+        return 1
+    if response.get("ok") and (response.get("data") or {}).get("pong"):
+        return 0
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

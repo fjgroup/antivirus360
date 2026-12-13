@@ -32,6 +32,20 @@ def test_cli_infected_file_exits_one(fixtures_dir: Path, capsys) -> None:
     assert "A360-PHP-SHELL-SUPERGLOBAL" in output
 
 
+def test_cli_all_sites(tmp_path: Path, capsys) -> None:
+    webroot = tmp_path / "site1" / "shadow" / "var" / "www" / "html"
+    webroot.mkdir(parents=True)
+    (webroot / "index.php").write_text("<?php echo 1;", encoding="utf-8")
+
+    code = main(
+        ["scan", "--all-sites", "--virtual-root", str(tmp_path), "--no-yara", "--no-php-ast", "--json"]
+    )
+    output = json.loads(capsys.readouterr().out)
+
+    assert code == 0
+    assert output["files_scanned"] == 1
+
+
 def test_cli_missing_path_exits_two(tmp_path: Path) -> None:
     assert main(["scan", str(tmp_path / "does-not-exist")]) == 2
 

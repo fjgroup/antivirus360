@@ -13,6 +13,11 @@ class Page extends Page_Container
         parent::__construct();
     }
 
+    public function index()
+    {
+        return view('index');
+    }
+
     /**
      * @return array<string, mixed>
      */
@@ -29,5 +34,25 @@ class Page extends Page_Container
     {
         $incidents = \cmd('antivirus360_incidents', $limit);
         return is_array($incidents) ? array_values($incidents) : [];
+    }
+
+    /**
+     * Lanza un escaneo del sitio y vuelve al panel con el resultado.
+     */
+    public function scan(): \Illuminate\Http\RedirectResponse
+    {
+        $result = \cmd('antivirus360_scan');
+        if ($result === false) {
+            return back()->with(
+                'error',
+                'No se pudo iniciar el escaneo: el daemon no responde o ya hay uno en curso para tu cuenta.'
+            );
+        }
+        $files = (int) ($result['files_scanned'] ?? 0);
+        $findings = (int) ($result['findings_count'] ?? 0);
+        return back()->with(
+            'message',
+            "Escaneo completado: {$files} archivo(s) revisados, {$findings} hallazgo(s)."
+        );
     }
 }

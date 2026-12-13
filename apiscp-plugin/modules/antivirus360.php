@@ -11,7 +11,8 @@ declare(strict_types=1);
  */
 class Antivirus360_Module extends Module_Skeleton
 {
-    public const DAEMON_SOCKET = '/run/antivirus360/daemon.sock';
+    // /.socket es visible dentro del jail de ApisCP (como MySQL o PHP).
+    public const DAEMON_SOCKET = '/.socket/antivirus360/daemon.sock';
 
     protected $exportedFunctions = [
         '*' => PRIVILEGE_SITE | PRIVILEGE_USER,
@@ -84,7 +85,7 @@ class Antivirus360_Module extends Module_Skeleton
             3
         );
         if ($socket === false) {
-            return error('el daemon no está disponible: %s', $errstr ?: 'socket cerrado');
+            return ['error' => 'no se pudo conectar al daemon: ' . ($errstr ?: 'socket cerrado')];
         }
         try {
             // Un escaneo completo puede tardar minutos; el daemon responde al terminar.
@@ -97,14 +98,14 @@ class Antivirus360_Module extends Module_Skeleton
             fclose($socket);
         }
         if ($response === false) {
-            return error('el daemon no respondió');
+            return ['error' => 'el daemon no respondió'];
         }
         $decoded = json_decode($response, true);
         if (!is_array($decoded)) {
-            return error('respuesta inválida del daemon');
+            return ['error' => 'respuesta inválida del daemon'];
         }
         if (empty($decoded['ok'])) {
-            return error((string) ($decoded['error'] ?? 'error del daemon'));
+            return ['error' => (string) ($decoded['error'] ?? 'error del daemon')];
         }
         return is_array($decoded['data'] ?? null) ? $decoded['data'] : [];
     }

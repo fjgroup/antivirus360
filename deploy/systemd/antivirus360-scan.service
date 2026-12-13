@@ -1,0 +1,11 @@
+[Unit]
+Description=Antivirus360 full website scan
+After=antivirus360d.service
+Requires=antivirus360d.service
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/opt/antivirus360/venv/bin/python -m antivirus360 scan --all-sites --php-worker /opt/antivirus360/php-ast-worker/bin/worker.php --quiet
+TimeoutStartSec=6h

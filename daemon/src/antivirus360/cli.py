@@ -45,7 +45,12 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command")
 
     scan = sub.add_parser("scan", help="escanea archivos o directorios (no modifica nada)")
-    scan.add_argument("paths", nargs="+", help="archivos o directorios a escanear")
+    scan.add_argument("paths", nargs="*", help="archivos o directorios a escanear")
+    scan.add_argument(
+        "--all-sites",
+        action="store_true",
+        help="escanea el webroot de todos los sitios ApisCP (shadow/var/www)",
+    )
     scan.add_argument("--json", action="store_true", help="salida JSON")
     scan.add_argument("--output", type=Path, help="guardar el informe en un archivo")
     _add_engine_options(scan)
@@ -140,7 +145,11 @@ def build_parser() -> argparse.ArgumentParser:
     daemon_run.add_argument(
         "--socket", type=Path, default=Path("/run/antivirus360/daemon.sock")
     )
-    daemon_run.add_argument("--socket-group", default="apnscp", help="grupo dueño del socket")
+    daemon_run.add_argument(
+        "--socket-group",
+        default="root",
+        help="grupo dueño del socket (debe coincidir con el gid efectivo de PHP-FPM del panel)",
+    )
     daemon_run.add_argument("--socket-mode", default="0660", help="permisos octales del socket")
     daemon_run.add_argument(
         "--state-db", type=Path, default=Path("/var/lib/antivirus360/state.db")
@@ -224,11 +233,21 @@ def main(argv: list[str] | None = None) -> int:
 
 def _run_scan(args: argparse.Namespace) -> int:
     config = _config_from_args(args, require_paths=True)
+    paths = list(args.paths)
+    if args.all_sites:
+        paths.extend(
+            str(path)
+            for path in sorted(Path(config.virtual_root).glob("site*/shadow/var/www"))
+            if path.is_dir()
+        )
+    if not paths:
+        print("a360: indica una ruta o usa --all-sites", file=sys.stderr)
+        return 2
     reports: list[ScanReport] = []
     exit_code = 0
     try:
         with Scanner(config) as scanner:
-            for raw_path in args.paths:
+            for raw_path in paths:
                 path = Path(raw_path)
                 if not path.exists():
                     print(f"a360: no existe: {path}", file=sys.stderr)
@@ -284,6 +303,9 @@ def _config_from_args(args: argparse.Namespace, require_paths: bool) -> ScannerC
     excludes = getattr(args, "exclude", None)
     if excludes:
         config.exclude_globs = tuple(excludes)
+    virtual_root = getattr(args, "virtual_root", None)
+    if virtual_root:
+        config.virtual_root = virtual_root
     if getattr(args, "no_yara", False):
         config.enable_yara = False
     if getattr(args, "no_php_ast", False):
@@ -376,6 +398,7 @@ def _add_engine_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--include-hidden", action="store_true", help="incluir archivos ocultos")
     parser.add_argument("--follow-symlinks", action="store_true", help="seguir enlaces simbólicos")
     parser.add_argument("--exclude", action="append", default=None, metavar="GLOB", help="excluir rutas (repetible)")
+    parser.add_argument("--virtual-root", type=Path, help="raíz de BoxFS (por defecto /home/virtual)")
     parser.add_argument("--no-yara", action="store_true", help="desactivar reglas YARA")
     parser.add_argument("--no-php-ast", action="store_true", help="desactivar el worker AST de PHP")
     parser.add_argument("--php-worker", type=Path, help="ruta a php-ast-worker/bin/worker.php")

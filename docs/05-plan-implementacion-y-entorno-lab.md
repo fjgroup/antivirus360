@@ -127,9 +127,9 @@ flowchart LR
 
 ### Fase 5 — Integración en Panel ApisCP (PHP + UI Cliente) (Semanas 9–10)
 
-> **Estado (13-dic-2026): en curso, base validada en el laboratorio.**
-> Entregado: `Antivirus360_Module` (`Module_Skeleton`) con métodos `status`, `incidents`, `scan` y `daemon_status` que hablan con el daemon por `stream_socket_client` sobre el Unix Socket (sin shell, sin BD, sin acceso directo al filesystem); autorización por sitio en el daemon (`SO_PEERCRED` + propiedad de `shadow`/`fst`); app `apps/antivirus360/` con `Page extends Page_Container`, `application.yml` y vista Blade; enlace en `config/custom/templates/menu/site.php`.
-> Validado en `192.168.1.101`: `cpcmd -d mydomain.test antivirus360_status`, `antivirus360_incidents` y `antivirus360_scan` (escaneo de `fst/var/www`); la vista Blade compila y el PHP compilado pasa `php -l`. Pendiente: validación visual del ícono, acciones de escritura (restaurar/whitelist) y vista de administrador.
+> **Estado (13-dic-2026): UI validada en el panel real del laboratorio.**
+> Entregado: `Antivirus360_Module` (`Module_Skeleton`) con `status`, `incidents`, `scan` y `daemon_status` por `stream_socket_client` sobre `/.socket/antivirus360/daemon.sock`; autorización en el daemon por `SO_PEERCRED` (root, usuario del panel `apnscp`, o dueño del sitio) y bloqueo de un escaneo por sitio; app `apps/antivirus360/` con `Page`, `routes.php` (GET índice y POST de escaneo), `application.yml` y vista Blade; enlaces en `config/custom/templates/site.php` y `admin.php`.
+> Validado en `192.168.1.101` con sesión real del panel: el menú muestra Antivirus360, `/apps/antivirus360` renderiza estado del daemon e incidentes reales, el formulario de escaneo hace POST con CSRF y redirige, y el escaneo por `cpcmd` funciona sobre `mydomain.test`. El socket se expone en `/.socket` porque `/run` no es visible desde el jail del panel. Pendiente: mostrar el resultado del escaneo en la UI (flash), probar el botón en un panel de cliente con webroot real, y acciones de restaurar/whitelist.
 - Escribir `Antivirus360_Module` (`Module_Skeleton`) en PHP con autenticación HMAC sobre Unix Socket y aislamiento estricto por `siteXX`.
 - Registrar el ícono y enlace en el sidebar de ApisCP (`config/custom/templates/site.php` y `admin.php`).
 - Construir las vistas Laravel Blade (`/apps/antivirus360`): Dashboard, Incidentes con visor de *diff*, Restauración en 1 clic, Gestión de Whitelist y Botón de Escaneo.

@@ -51,12 +51,13 @@ En ApisCP, todo método público que no inicia con `_` queda expuesto automátic
 
 ### 2.3. Seguridad del Puente PHP ↔ Python (`IPC`)
 - El módulo PHP **nunca** ejecuta comandos de shell (`exec`/`shell_exec`) como root ni lee directamente `/var/lib/antivirus360/`.
-- Toda comunicación viaja por el socket Unix `/run/antivirus360/daemon.sock` usando `curl` PHP con `CURLOPT_UNIX_SOCKET_PATH`.
+- Toda comunicación viaja por el socket Unix `/.socket/antivirus360/daemon.sock` usando `stream_socket_client` de PHP (JSON-lines), sin HTTP.
 - Cada petición incluye:
-  - `site_id`: obtenido del contexto autenticado de ApisCP (`$this->site` / `$this->site_id`), **nunca** de un parámetro enviado por el navegador del usuario.
-  - `role`: `ADMIN` (si `$this->permission_level & PRIVILEGE_ADMIN`) o `SITE`.
-  - `timestamp` + `nonce` + `HMAC-SHA256` firmado con `/etc/antivirus360/ipc.key` (permisos `0640`, propietario `root:apnscp`).
-- El demonio Python rechaza peticiones con firma inválida, timestamps expirados (> 30s) o rutas fuera de `/home/virtual/<site_id>/`.
+  - `site`: obtenido del contexto autenticado de ApisCP (`$this->site`), **nunca** de un parámetro enviado por el navegador del usuario.
+  - La ruta a escanear se canonicaliza con `realpath` y debe quedar dentro de `/home/virtual/<site>/`.
+- El demonio Python valida `SO_PEERCRED`: root puede todo; el usuario del panel (`apnscp`) puede operar sobre cualquier sitio (el panel ya controla el servidor y aplica el aislamiento de sesión); un usuario de sitio solo sobre los sitios que le pertenecen.
+- El bloqueo por sitio impide dos escaneos simultáneos de la misma cuenta.
+- *(Pendiente de endurecimiento futuro: firma HMAC con secreto compartido entre módulo y daemon.)*
 
 ---
 

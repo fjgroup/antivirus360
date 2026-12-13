@@ -31,9 +31,12 @@ class DaemonConfig:
     socket_path: Path = Path("/run/antivirus360/daemon.sock")
     state_db: Path = Path("/var/lib/antivirus360/state.db")
     socket_mode: int = 0o660
-    socket_group: str | None = "apnscp"
+    # Grupo con acceso al socket: debe coincidir con el gid efectivo de los
+    # workers PHP-FPM del panel (en ApisCP suelen ser apnscp:root).
+    socket_group: str | None = "root"
     watch_paths: tuple[Path, ...] = ()
     watch_debounce: float = 0.15
+    panel_user: str = "apnscp"
 
 
 class Daemon:
@@ -49,6 +52,8 @@ class Daemon:
         self._watchdog_error: str | None = None
         self._watch_counts = {"clean": 0, "infected": 0, "cached": 0}
         self._watch_lock = threading.Lock()
+        self._scanning: set[str] = set()
+        self._scan_lock = threading.Lock()
 
     # -- protocol ----------------------------------------------------------
     def dispatch(self, request: dict[str, Any], peer_uid: int) -> dict[str, Any]:
@@ -77,11 +82,18 @@ class Daemon:
             resolved = SitePathResolver(self.scanner.config.virtual_root).resolve(path)
             if not self._authorized_for_site(resolved.site, peer_uid):
                 return {"ok": False, "error": "no autorizado"}
-            report = self.scanner.scan(Path(path))
+            site = resolved.site
+            if site and not self._acquire_scan(site):
+                return {"ok": False, "error": f"ya hay un escaneo en curso para {site}"}
+            try:
+                report = self.scanner.scan(Path(path))
+            finally:
+                if site:
+                    self._release_scan(site)
             return {"ok": True, "data": report.to_dict()}
         if command == "incidents":
             site = request.get("site")
-            if peer_uid != 0 and not isinstance(site, str):
+            if not isinstance(site, str) and peer_uid != 0 and not self._is_panel(peer_uid):
                 return {"ok": False, "error": "site requerido"}
             if isinstance(site, str) and not self._authorized_for_site(site, peer_uid):
                 return {"ok": False, "error": "no autorizado"}
@@ -95,12 +107,32 @@ class Daemon:
             return {"ok": True, "data": {"shutdown": True}}
         return {"ok": False, "error": f"comando desconocido: {command}"}
 
+    def _is_panel(self, peer_uid: int) -> bool:
+        return peer_uid != 0 and peer_uid == _uid_for_user(self.config.panel_user)
+
+    def _acquire_scan(self, site: str) -> bool:
+        with self._scan_lock:
+            if site in self._scanning:
+                return False
+            self._scanning.add(site)
+            return True
+
+    def _release_scan(self, site: str) -> None:
+        with self._scan_lock:
+            self._scanning.discard(site)
+
     def _authorized_for_site(self, site: str, peer_uid: int) -> bool:
-        """root may act anywhere; other users only on sites they own."""
+        """root and the ApisCP panel service may act anywhere; other users only on their own sites.
+
+        The panel enforces the real tenant isolation from the authenticated session
+        (never from browser input); this check is defense in depth.
+        """
         if peer_uid == 0:
             return True
         if not site:
             return False
+        if self._is_panel(peer_uid):
+            return True
         root = Path(self.scanner.config.virtual_root) / site
         return any(_path_uid(root / layer) == peer_uid for layer in ("shadow", "fst"))
 
@@ -272,6 +304,15 @@ def _path_uid(path: Path) -> int | None:
     try:
         return path.stat().st_uid
     except OSError:
+        return None
+
+
+def _uid_for_user(name: str) -> int | None:
+    try:
+        import pwd
+
+        return pwd.getpwnam(name).pw_uid
+    except (ImportError, KeyError):
         return None
 
 
