@@ -1,0 +1,30 @@
+# Antivirus360 - Snuffleupagus (hardening PHP en tiempo de ejecución)
+# Requiere compilar e instalar snuffleupagus.so contra la versión de PHP de ApisCP.
+# Validar SIEMPRE en modo simulación antes de aplicar .drop().
+
+sp.global_strict_mode = 1
+
+# Cookies y sesiones
+sp.cookie_encryption_key = "CAMBIA_ESTA_CLAVE_32_BYTES"
+sp.cookie_samesite = "Strict"
+sp.cookie_httponly = 1
+sp.cookie_secure = 1
+
+# Protección de unserialize() contra inyección de objetos
+sp.unserialize_hmac_key = "CAMBIA_ESTA_CLAVE_HMAC"
+
+# Ejecución de comandos desde rutas de escritura pública
+sp.disable_function.function("system").filename_matches("^/home/virtual/site[0-9]+/fst/var/www/.*/(?:uploads|images|cache)/").drop();
+sp.disable_function.function("exec").filename_matches("^/home/virtual/site[0-9]+/fst/var/www/.*/(?:uploads|images|cache)/").drop();
+sp.disable_function.function("shell_exec").filename_matches("^/home/virtual/site[0-9]+/fst/var/www/.*/(?:uploads|images|cache)/").drop();
+sp.disable_function.function("passthru").filename_matches("^/home/virtual/site[0-9]+/fst/var/www/.*/(?:uploads|images|cache)/").drop();
+sp.disable_function.function("proc_open").filename_matches("^/home/virtual/site[0-9]+/fst/var/www/.*/(?:uploads|images|cache)/").drop();
+
+# Inclusión de archivos desde directorios de subida
+sp.disable_function.function("include").filename_matches("^/home/virtual/site[0-9]+/fst/var/www/.*/(?:uploads|images|cache)/").drop();
+sp.disable_function.function("require").filename_matches("^/home/virtual/site[0-9]+/fst/var/www/.*/(?:uploads|images|cache)/").drop();
+
+# Endurecimiento general (simulación primero)
+sp.disable_function.function("eval").simulation();
+sp.disable_function.function("create_function").drop();
+sp.disable_function.function("mail").param("additional_headers").value_rx("(?i)(?:bcc|cc|content-type):.*(?:\\r|\\n)").drop();

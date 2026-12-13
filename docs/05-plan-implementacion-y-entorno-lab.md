@@ -114,6 +114,10 @@ flowchart LR
 - Medir impacto en CPU/RAM/I/O en `192.168.1.101` durante una instalación masiva de plugins WordPress.
 
 ### Fase 4 — Defensa Proactiva, WAF y WebShield (Semanas 7–8)
+
+> **Estado (13-dic-2026): WAF validado en el laboratorio.**
+> Entregado: reglas de Virtual Patching (`rules/modsecurity/antivirus360.conf`) instaladas en `/etc/httpd/modsecurity.d/` y verificadas con `httpd -t`; prueba real con el vhost del laboratorio: `/wp-content/uploads/evil.php` → **403** (bloqueado), ruta legítima → 404 (sin bloqueo). Reglas de Snuffleupagus redactadas (`rules/snuffleupagus/antivirus360.rules`) pendientes de compilar y validar. WebShield (CrowdSec / desafío JS) pendiente.
+> **Nota del laboratorio:** Apache estaba caído porque Passenger requería `libcgroup.so.2` y el sistema tiene la ABI 3; se resolvió con un enlace de compatibilidad `libcgroup.so.2 -> libcgroup.so.3` en `192.168.1.101`. Revisar este punto en el VPS de producción.
 - Compilar e integrar **Snuffleupagus** en las versiones PHP de ApisCP (iniciando en modo `.simulation()` para verificar 0 falsos positivos en WordPress/Joomla antes de pasar a `.drop()`).
 - Configurar el directorio drop-in de **Virtual Patching** en ModSecurity y el colector de logs para `antivirus360d`.
 - Configurar **CrowdSec + `nftables`** (Nivel A de WebShield) y evaluar/probar el proxy inverso de desafío JS Proof-of-Work (Nivel B) en el laboratorio.

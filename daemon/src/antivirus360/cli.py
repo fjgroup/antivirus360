@@ -31,6 +31,7 @@ from .db.backend import PYMYSQL_AVAILABLE, PymysqlDatabase
 from .models import ScanReport, Severity
 from .paths import SitePathResolver
 from .scanner.engine import Scanner
+from .simulate import run_simulation
 from .vault import DEFAULT_VAULT, Vault, VaultError, apply_removal
 from .watchdog import Monitor
 
@@ -157,6 +158,14 @@ def build_parser() -> argparse.ArgumentParser:
     daemon_status.add_argument(
         "--socket", type=Path, default=Path("/run/antivirus360/daemon.sock")
     )
+
+    simulate = sub.add_parser(
+        "simulate", help="simula un sitio infectado y valida el comportamiento de Antivirus360"
+    )
+    simulate.add_argument("--workdir", type=Path, help="directorio de trabajo (por defecto temporal)")
+    simulate.add_argument("--keep", action="store_true", help="conservar el directorio de trabajo")
+    simulate.add_argument("--json", action="store_true")
+    _add_engine_options(simulate)
     return parser
 
 
@@ -205,6 +214,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_watch(args)
     if args.command == "daemon":
         return _run_daemon(args)
+    if args.command == "simulate":
+        return _run_simulate(args)
     if args.command != "scan":
         parser.print_help()
         return 2
@@ -615,6 +626,22 @@ def _run_manifest(args: argparse.Namespace) -> int:
     save_manifest(args.output, manifest)
     print(f"{len(manifest)} archivos escritos en {args.output}")
     return 0
+
+
+def _run_simulate(args: argparse.Namespace) -> int:
+    config = _config_from_args(args, require_paths=True)
+    payload = run_simulation(config, workdir=args.workdir, keep=args.keep)
+    if args.json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        print("Antivirus360 - simulación de ataque (código sintético, nunca se ejecuta)")
+        print(f"  workspace: {payload['workspace']}")
+        for check in payload["checks"]:
+            mark = "PASS" if check["ok"] else "FAIL"
+            detail = f"  ({check['detail']})" if check["detail"] else ""
+            print(f"  [{mark}] {check['name']}{detail}")
+        print(f"\n  {payload['counts']['ok']}/{payload['counts']['total']} verificaciones OK")
+    return 0 if payload["passed"] else 1
 
 
 def _run_daemon(args: argparse.Namespace) -> int:
