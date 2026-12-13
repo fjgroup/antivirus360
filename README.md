@@ -6,7 +6,7 @@ El pilar del proyecto es extirpar únicamente el código malicioso de archivos l
 
 ## Estado
 
-Fase 1 implementada y verificada localmente (Windows, PHP 8.4, Python 3.10/3.13): CLI `a360` en modo **solo lectura** (escanea, reporta y planifica la limpieza; no escribe archivos), worker AST en PHP, reglas YARA y 32 pruebas automatizadas. Pendiente: validación en el laboratorio ApisCP (`192.168.1.101`).
+Fases 1 y 2A implementadas y validadas en el laboratorio ApisCP (`192.168.1.101`, Rocky Linux 9.8, PHP 8.4, Python 3.9): CLI `a360` de escaneo **solo lectura**, worker AST en PHP, reglas YARA, y **Vault** con snapshot + `diff` + rollback, escritura atómica y comandos `clean`/`restore`/`vault`. 43 pruebas automatizadas en el laboratorio. En curso: checksums de CMS y limpiador de bases de datos (Fase 2B/2C).
 
 ## Inicio rápido (desarrollo)
 

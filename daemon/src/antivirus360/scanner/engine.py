@@ -146,6 +146,12 @@ class Scanner:
 
         findings = _dedupe(findings)
         action = _recommended_action(findings, ast, kind)
+        if self.config.min_severity.rank > Severity.INFO.rank:
+            findings = [
+                finding
+                for finding in findings
+                if finding.severity.rank >= self.config.min_severity.rank
+            ]
         return FileResult(
             path=str(path),
             logical_path=resolved.logical,

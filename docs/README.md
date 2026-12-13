@@ -36,7 +36,7 @@ El pilar central y diferenciador del sistema es la **limpieza quirúrgica automa
 
 Se adopta una arquitectura **híbrida especializada**, utilizando cada lenguaje donde ofrece mayor fiabilidad y menor riesgo de errores:
 
-1. **Plano de Control y Orquestación — Python 3.11+:**
+1. **Plano de Control y Orquestación — Python 3.9+ (3.11+ recomendado):**
    - Demonio principal (`antivirus360d`) gestionado por `systemd` con `FastAPI` / `asyncio` sobre **Unix Domain Socket**.
    - Ecosistema maduro para seguridad: `yara-python`, cálculo de entropía de Shannon, heurísticas, escaneo de bases de datos (`pymysql`), colas asíncronas y comunicación con `fanotify` (`pyfanotify` / `ctypes`).
    - Fácil de mantener, auditar, probar con `pytest` y empaquetar en un entorno virtual aislado (`/opt/antivirus360/venv`).

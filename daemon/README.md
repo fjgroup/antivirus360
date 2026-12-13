@@ -30,6 +30,6 @@ Las pruebas de YARA y del worker PHP se omiten automáticamente si esas dependen
 
 ## Dependencias
 
-- Python 3.10+ (sin dependencias obligatorias).
+- Python 3.9+ (3.11+ recomendado; sin dependencias obligatorias).
 - Opcional: `yara-python` para reglas YARA.
 - Opcional: PHP 8.1+ con `nikic/php-parser` (ver `php-ast-worker/`) para el análisis AST.

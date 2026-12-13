@@ -47,6 +47,21 @@ def test_scan_is_read_only_and_classifies_fixtures(fixtures_dir: Path) -> None:
     json.dumps(report.to_dict())
 
 
+def test_min_severity_filters_findings(fixtures_dir: Path) -> None:
+    from antivirus360.models import Severity
+
+    config = ScannerConfig(
+        enable_yara=False,
+        enable_php_ast=False,
+        min_severity=Severity.CRITICAL,
+    )
+    with Scanner(config) as scanner:
+        report = scanner.scan(fixtures_dir / "php" / "infected_functions.php")
+
+    severities = {finding.severity for finding in report.results[0].findings}
+    assert severities == {Severity.CRITICAL}
+
+
 @pytest.mark.skipif(not YARA_AVAILABLE, reason="yara-python no instalado")
 def test_scan_with_yara(fixtures_dir: Path) -> None:
     with Scanner(ScannerConfig(enable_php_ast=False)) as scanner:

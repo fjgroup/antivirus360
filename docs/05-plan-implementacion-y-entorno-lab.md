@@ -96,6 +96,9 @@ flowchart LR
 - Validar con `pytest` sobre todo el corpus de pruebas: verificar que tras la limpieza, el código legítimo sigue siendo sintáctica y funcionalmente idéntico.
 
 ### Fase 2 — Vault de Backups, Checksums CMS y Limpieza de BDs (Semanas 4–5)
+
+> **Estado (13-dic-2026): en curso.**
+> Entregado y validado en el laboratorio (43 tests): Vault con snapshots comprimidos, metadatos, `patch.diff` y restauración; escritura atómica preservando permisos/propietario; CLI `clean` (simulación por defecto y `--apply` con snapshot previo y verificación de hash), `restore` y `vault`. Pendiente: restauración por checksums de CMS y limpiador quirúrgico de bases de datos.
 - Implementar el **Vault** (`/var/lib/antivirus360/vault/`) con snapshot comprimido, generación de `patch.diff` y comando `a360 restore <incident_id>`.
 - Añadir verificador y restaurador de checksums oficiales de WordPress (`core` y `plugins`) y limpiador quirúrgico de `.htaccess` / HTML / JS.
 - Desarrollar el escáner/limpiador de MariaDB/MySQL con soporte seguro para datos PHP serializados (`phpserialize`) en `wp_options` y `wp_posts`.

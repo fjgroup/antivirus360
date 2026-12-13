@@ -8,7 +8,9 @@ from pathlib import Path
 from . import __version__
 from .config import ScannerConfig
 from .models import ScanReport, Severity
+from .paths import SitePathResolver
 from .scanner.engine import Scanner
+from .vault import DEFAULT_VAULT, Vault, VaultError, apply_removal
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -23,25 +25,41 @@ def build_parser() -> argparse.ArgumentParser:
     scan.add_argument("paths", nargs="+", help="archivos o directorios a escanear")
     scan.add_argument("--json", action="store_true", help="salida JSON")
     scan.add_argument("--output", type=Path, help="guardar el informe en un archivo")
-    scan.add_argument("--config", type=Path, help="configuración JSON")
-    scan.add_argument("--max-size", type=float, metavar="MB", help="tamaño máximo por archivo")
-    scan.add_argument("--include-hidden", action="store_true", help="incluir archivos ocultos")
-    scan.add_argument("--follow-symlinks", action="store_true", help="seguir enlaces simbólicos")
-    scan.add_argument("--exclude", action="append", default=None, metavar="GLOB", help="excluir rutas (repetible)")
-    scan.add_argument("--no-yara", action="store_true", help="desactivar reglas YARA")
-    scan.add_argument("--no-php-ast", action="store_true", help="desactivar el worker AST de PHP")
-    scan.add_argument("--php-worker", type=Path, help="ruta a php-ast-worker/bin/worker.php")
-    scan.add_argument("--php-binary", help="binario PHP (por defecto php)")
-    scan.add_argument("--php-timeout", type=float, metavar="SEG", help="timeout del worker PHP")
-    scan.add_argument("--rules-dir", type=Path, help="directorio de reglas YARA")
-    scan.add_argument(
-        "--min-severity",
-        choices=[severity.value for severity in Severity],
-        help="severidad mínima para mostrar",
-    )
+    _add_engine_options(scan)
     scan.add_argument("--quiet", action="store_true", help="no mostrar progreso")
 
     sub.add_parser("capabilities", help="muestra qué motores están disponibles")
+
+    resolve = sub.add_parser("resolve", help="muestra el mapeo BoxFS de una ruta")
+    resolve.add_argument("path", help="ruta física (shadow/ o fst/)")
+    resolve.add_argument(
+        "--virtual-root", type=Path, default=Path("/home/virtual"), help="raíz de ApisCP BoxFS"
+    )
+
+    clean = sub.add_parser("clean", help="aplica la limpieza quirúrgica planificada (--apply para escribir)")
+    clean.add_argument("paths", nargs="+", help="archivos o directorios a limpiar")
+    _add_engine_options(clean)
+    clean.add_argument("--apply", action="store_true", help="escribir los cambios (sin esto es simulación)")
+    clean.add_argument("--vault", type=Path, default=DEFAULT_VAULT, help="raíz del Vault")
+    clean.add_argument(
+        "--min-confidence",
+        choices=["medium", "high"],
+        default="high",
+        help="confianza mínima del plan AST",
+    )
+    clean.add_argument("--json", action="store_true", help="salida JSON")
+    clean.add_argument("--quiet", action="store_true", help="no mostrar progreso")
+
+    restore = sub.add_parser("restore", help="restaura un archivo desde el Vault")
+    restore.add_argument("incident", help="ID del incidente")
+    restore.add_argument("--vault", type=Path, default=DEFAULT_VAULT, help="raíz del Vault")
+    restore.add_argument("--path", help="ruta esperada (verificación de seguridad)")
+    restore.add_argument("--json", action="store_true")
+
+    vault = sub.add_parser("vault", help="lista los incidentes guardados en el Vault")
+    vault.add_argument("--vault", type=Path, default=DEFAULT_VAULT, help="raíz del Vault")
+    vault.add_argument("--site", help="filtrar por sitio (siteXX)")
+    vault.add_argument("--json", action="store_true")
     return parser
 
 
@@ -58,6 +76,28 @@ def main(argv: list[str] | None = None) -> int:
         with Scanner(_config_from_args(args, require_paths=False)) as scanner:
             print(json.dumps(scanner.capabilities(), indent=2, ensure_ascii=False))
         return 0
+    if args.command == "resolve":
+        resolved = SitePathResolver(args.virtual_root).resolve(args.path)
+        print(
+            json.dumps(
+                {
+                    "physical": str(resolved.physical),
+                    "view": str(resolved.view),
+                    "logical": resolved.logical,
+                    "site": resolved.site,
+                    "layer": resolved.layer,
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return 0
+    if args.command == "clean":
+        return _run_clean(args)
+    if args.command == "restore":
+        return _run_restore(args)
+    if args.command == "vault":
+        return _run_vault_list(args)
     if args.command != "scan":
         parser.print_help()
         return 2
@@ -207,6 +247,150 @@ def _print_human(report: ScanReport) -> None:
             f"{report.infected_files} archivo(s); severidad máxima: "
             f"{report.highest_severity().value}."
         )
+
+
+def _add_engine_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--config", type=Path, help="configuración JSON")
+    parser.add_argument("--max-size", type=float, metavar="MB", help="tamaño máximo por archivo")
+    parser.add_argument("--include-hidden", action="store_true", help="incluir archivos ocultos")
+    parser.add_argument("--follow-symlinks", action="store_true", help="seguir enlaces simbólicos")
+    parser.add_argument("--exclude", action="append", default=None, metavar="GLOB", help="excluir rutas (repetible)")
+    parser.add_argument("--no-yara", action="store_true", help="desactivar reglas YARA")
+    parser.add_argument("--no-php-ast", action="store_true", help="desactivar el worker AST de PHP")
+    parser.add_argument("--php-worker", type=Path, help="ruta a php-ast-worker/bin/worker.php")
+    parser.add_argument("--php-binary", help="binario PHP (por defecto php)")
+    parser.add_argument("--php-timeout", type=float, metavar="SEG", help="timeout del worker PHP")
+    parser.add_argument("--rules-dir", type=Path, help="directorio de reglas YARA")
+    parser.add_argument(
+        "--min-severity",
+        choices=[severity.value for severity in Severity],
+        help="severidad mínima",
+    )
+
+
+def _run_clean(args: argparse.Namespace) -> int:
+    config = _config_from_args(args, require_paths=True)
+    vault = Vault(args.vault)
+    resolver = SitePathResolver(config.virtual_root)
+    planned: list[dict[str, object]] = []
+    applied: list[dict[str, object]] = []
+    exit_code = 0
+
+    with Scanner(config) as scanner:
+        for raw_path in args.paths:
+            path = Path(raw_path)
+            if not path.exists():
+                print(f"a360: no existe: {path}", file=sys.stderr)
+                return 2
+            progress = None if args.quiet or args.json else _progress_printer()
+            report = scanner.scan(path, progress=progress)
+            if report.errors:
+                exit_code = 2
+            for result in report.results:
+                removal = (result.ast or {}).get("removal")
+                if not isinstance(removal, dict) or not removal.get("ranges"):
+                    continue
+                confidence = str(removal.get("confidence", "low"))
+                if confidence == "low":
+                    continue
+                if args.min_confidence == "high" and confidence != "high":
+                    continue
+                if removal.get("lint_ok") is not True:
+                    continue
+                ranges = removal["ranges"]
+                rule_ids = sorted(
+                    {str(rule) for item in ranges for rule in item.get("rule_ids", [])}
+                )
+                record: dict[str, object] = {
+                    "path": result.path,
+                    "logical_path": result.logical_path,
+                    "confidence": confidence,
+                    "ranges": len(ranges),
+                    "rule_ids": rule_ids,
+                }
+                if removal.get("would_empty") is True:
+                    record["reason"] = "el archivo quedaría vacío; requiere cuarentena"
+                    planned.append(record)
+                    continue
+                if not args.apply:
+                    planned.append(record)
+                    continue
+                site = resolver.resolve(result.path).site
+                try:
+                    entry = apply_removal(
+                        result.path,
+                        ranges,
+                        vault,
+                        site=site,
+                        rule_ids=rule_ids,
+                        logical_path=result.logical_path,
+                        expected_sha256=result.sha256,
+                    )
+                except (OSError, VaultError) as exc:
+                    record["error"] = str(exc)
+                    planned.append(record)
+                    exit_code = 2
+                    continue
+                record["incident_id"] = entry.incident_id
+                applied.append(record)
+
+    payload = {"apply": bool(args.apply), "planned": planned, "applied": applied}
+    if args.json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        if not planned and not applied:
+            print("Nada que limpiar con la confianza mínima solicitada.")
+        for record in planned:
+            suffix = f"  error: {record['error']}" if "error" in record else ""
+            print(f"[simulación] {record['path']}  reglas={record['rule_ids']}{suffix}")
+        for record in applied:
+            print(
+                f"[limpiado]   {record['path']}  incidente={record['incident_id']}"
+                f"  reglas={record['rule_ids']}"
+            )
+        if planned and not args.apply:
+            print("Nada escrito: vuelve a ejecutar con --apply para aplicar la limpieza.")
+
+    if exit_code == 0 and (planned or applied):
+        exit_code = 1
+    return exit_code
+
+
+def _run_restore(args: argparse.Namespace) -> int:
+    try:
+        target = Vault(args.vault).restore(args.incident, expected_path=args.path)
+    except (VaultError, OSError) as exc:
+        print(f"a360: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps({"incident": args.incident, "restored": str(target)}, indent=2))
+    else:
+        print(f"Restaurado {target} desde el incidente {args.incident}")
+    return 0
+
+
+def _run_vault_list(args: argparse.Namespace) -> int:
+    entries = Vault(args.vault).list(args.site)
+    rows = [
+        {
+            "incident_id": entry.incident_id,
+            "site": entry.site,
+            "path": entry.metadata.get("path"),
+            "action": entry.metadata.get("action"),
+            "created_at": entry.metadata.get("created_at"),
+            "applied_at": entry.metadata.get("applied_at"),
+            "restored_at": entry.metadata.get("restored_at"),
+        }
+        for entry in entries
+    ]
+    if args.json:
+        print(json.dumps(rows, indent=2, ensure_ascii=False))
+    elif not rows:
+        print("El Vault está vacío.")
+    else:
+        for row in rows:
+            print(f"{row['incident_id']}  {row['site']}  {row['action']}  {row['path']}")
+    return 0
 
 
 if __name__ == "__main__":  # pragma: no cover

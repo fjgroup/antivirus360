@@ -7,7 +7,7 @@ name = "antivirus360"
 version = "0.1.0"
 description = "Read-only malware scanner with surgical-clean planning for ApisCP"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.9"
 license = { text = "MIT" }
 dependencies = []
 
