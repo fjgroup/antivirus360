@@ -6,7 +6,21 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .cms import WordpressError, restore_wordpress, verify_wordpress
+from .cms import (
+    WordpressError,
+    build_manifest_from_archive,
+    detect_joomla,
+    detect_laravel,
+    detect_moodle,
+    detect_wordpress,
+    load_manifest,
+    restore_wordpress,
+    save_manifest,
+    verify_joomla,
+    verify_laravel,
+    verify_moodle,
+    verify_wordpress,
+)
 from .config import ScannerConfig
 from .models import ScanReport, Severity
 from .paths import SitePathResolver
@@ -77,7 +91,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cms.add_argument("--package", type=Path, help="paquete oficial local (tar.gz/zip) para restaurar")
     cms.add_argument("--vault", type=Path, default=DEFAULT_VAULT, help="raíz del Vault")
+    cms.add_argument(
+        "--cms",
+        choices=["auto", "wordpress", "joomla", "moodle", "laravel"],
+        default="auto",
+        help="tipo de CMS (por defecto se autodetecta)",
+    )
+    cms.add_argument("--manifest", type=Path, help="manifiesto JSON de hashes (Joomla/Moodle)")
     cms.add_argument("--json", action="store_true")
+
+    manifest = sub.add_parser("manifest", help="genera un manifiesto de hashes desde un paquete oficial")
+    manifest.add_argument("package", type=Path, help="paquete oficial (tar.gz/zip)")
+    manifest.add_argument("--output", type=Path, required=True, help="manifiesto JSON de salida")
+    manifest.add_argument("--strip-prefix", help="componente inicial a quitar (ej. wordpress, moodle)")
     return parser
 
 
@@ -118,6 +144,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_vault_list(args)
     if args.command == "cms":
         return _run_cms(args)
+    if args.command == "manifest":
+        return _run_manifest(args)
     if args.command != "scan":
         parser.print_help()
         return 2
@@ -414,6 +442,123 @@ def _run_vault_list(args: argparse.Namespace) -> int:
 
 
 def _run_cms(args: argparse.Namespace) -> int:
+    path = Path(args.path)
+    cms_type = args.cms
+    if cms_type == "auto":
+        if detect_wordpress(path) is not None:
+            cms_type = "wordpress"
+        elif detect_joomla(path) is not None:
+            cms_type = "joomla"
+        elif detect_moodle(path) is not None:
+            cms_type = "moodle"
+        elif detect_laravel(path) is not None:
+            cms_type = "laravel"
+        else:
+            print(f"a360: no se detectó un CMS soportado en {path}", file=sys.stderr)
+            return 2
+    if cms_type == "wordpress":
+        return _run_cms_wordpress(args)
+    if cms_type == "laravel":
+        return _run_cms_laravel(args)
+    return _run_cms_tree(args, cms_type)
+
+
+def _run_cms_tree(args: argparse.Namespace, cms_type: str) -> int:
+    path = Path(args.path)
+    if cms_type == "joomla":
+        installation = detect_joomla(path)
+        version = getattr(installation, "version", "")
+    else:
+        installation = detect_moodle(path)
+        version = getattr(installation, "release", "")
+    if installation is None:
+        print(f"a360: no se detectó {cms_type} en {path}", file=sys.stderr)
+        return 2
+    if not args.manifest:
+        print(
+            f"a360: {cms_type} requiere --manifest "
+            "(genera uno con 'a360 manifest <paquete> --output <json>')",
+            file=sys.stderr,
+        )
+        return 2
+
+    manifest = load_manifest(args.manifest)
+    report = verify_joomla(path, manifest) if cms_type == "joomla" else verify_moodle(path, manifest)
+    payload = {
+        "cms": cms_type,
+        "version": version,
+        "root": str(path),
+        "report": report.to_dict(),
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        print(f"{cms_type} {version} en {path}")
+        print(
+            f"  modificados: {len(report.modified)}  faltantes: {len(report.missing)}"
+            f"  extraños: {len(report.extra)}"
+        )
+        for label, items in (
+            ("modificado", report.modified),
+            ("faltante", report.missing),
+            ("extraño", report.extra),
+        ):
+            for item in items[:20]:
+                print(f"    - [{label}] {item}")
+            if len(items) > 20:
+                print(f"    ... y {len(items) - 20} más")
+    return 1 if report.issues else 0
+
+
+def _run_cms_laravel(args: argparse.Namespace) -> int:
+    path = Path(args.path)
+    installation = detect_laravel(path)
+    if installation is None:
+        print(f"a360: no se detectó Laravel en {path}", file=sys.stderr)
+        return 2
+    report = verify_laravel(path)
+    payload = {
+        "cms": "laravel",
+        "root": str(path),
+        "framework": installation.framework_version,
+        "report": report.to_dict(),
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        print(f"Laravel ({installation.framework_version}) en {path}")
+        if report.error:
+            print(f"  error: {report.error}")
+        print(
+            f"  paquetes faltantes: {len(report.missing)}  extra: {len(report.extra)}"
+            f"  versiones distintas: {len(report.version_mismatch)}"
+        )
+        for name in report.missing[:20]:
+            print(f"    - [faltante] {name}")
+        for name in report.extra[:20]:
+            print(f"    - [extra] {name}")
+        for item in report.version_mismatch[:20]:
+            print(f"    - [versión] {item['package']}: lock={item['locked']} instalado={item['installed']}")
+    if report.error:
+        return 2
+    return 1 if report.issues else 0
+
+
+def _run_manifest(args: argparse.Namespace) -> int:
+    try:
+        manifest = build_manifest_from_archive(args.package, strip_prefix=args.strip_prefix)
+    except Exception as exc:
+        print(f"a360: no se pudo leer el paquete: {exc}", file=sys.stderr)
+        return 2
+    if not manifest:
+        print("a360: el paquete no contiene archivos", file=sys.stderr)
+        return 2
+    save_manifest(args.output, manifest)
+    print(f"{len(manifest)} archivos escritos en {args.output}")
+    return 0
+
+
+def _run_cms_wordpress(args: argparse.Namespace) -> int:
     try:
         report = verify_wordpress(
             args.path,
