@@ -6,7 +6,7 @@ El pilar del proyecto es extirpar únicamente el código malicioso de archivos l
 
 ## Estado
 
-Fase 2 completada y Fase 3 en curso, validadas en el laboratorio ApisCP (`192.168.1.101`, Rocky Linux 9.8, PHP 8.4, Python 3.9) y contra MariaDB 11.4 real: CLI `a360` de escaneo **solo lectura**, worker AST en PHP, reglas YARA, **Vault** con snapshot + `diff` + rollback, escritura atómica, comandos `clean`/`restore`/`vault`, **verificación por checksums oficiales de WordPress** con restauración segura, **auditoría de Joomla/Moodle/Laravel**, **limpiador de bases de datos** consciente de la serialización PHP con snapshot de fila en el Vault, y **watchdog en tiempo real** (`fanotify` + cola de debounce + caché SQLite WAL). 84 pruebas automatizadas en el laboratorio. Siguiente: daemon con API Unix Socket y despliegue systemd (Fase 3).
+Fase 2 completada y Fase 3 en curso, validadas en el laboratorio ApisCP (`192.168.1.101`, Rocky Linux 9.8, PHP 8.4, Python 3.9) y contra MariaDB 11.4 real: CLI `a360` de escaneo **solo lectura**, worker AST en PHP, reglas YARA, **Vault** con snapshot + `diff` + rollback, escritura atómica, comandos `clean`/`restore`/`vault`, **verificación por checksums oficiales de WordPress** con restauración segura, **auditoría de Joomla/Moodle/Laravel**, **limpiador de bases de datos** consciente de la serialización PHP con snapshot de fila en el Vault, **watchdog en tiempo real** (`fanotify` + cola de debounce + caché SQLite WAL) y **demonio `antivirus360d`** con API JSON sobre Unix Socket, control de acceso por `SO_PEERCRED` y unidad `systemd` endurecida. 88 pruebas automatizadas en el laboratorio. Siguiente: integrar el watchdog dentro del daemon y métricas (Fase 3).
 
 ## Inicio rápido (desarrollo)
 

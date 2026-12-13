@@ -106,8 +106,8 @@ flowchart LR
 
 ### Fase 3 — Demonio `antivirus360d` y Watchdog en Tiempo Real (Semana 6)
 
-> **Estado (13-dic-2026): paso 1 validado en el laboratorio.**
-> Entregado: caché de hashes e incidentes en SQLite WAL, cola de debounce, binding `fanotify` (`FAN_CLOSE_WRITE` sobre el montaje), filtro por raíz/extensión y comando `a360 watch` (`--no-scan`, `--duration`, `--state-db`). Validado en `192.168.1.101` detectando en tiempo real un archivo escrito en `/home/virtual/site4/shadow/...` (84 tests). Pendiente: demonio con API Unix Socket y despliegue `systemd`.
+> **Estado (13-dic-2026): pasos 1 y 2 validados en el laboratorio (88 tests).**
+> Entregado: caché de hashes e incidentes en SQLite WAL, cola de debounce, binding `fanotify` (`FAN_CLOSE_WRITE` sobre el montaje), filtro por raíz/extensión y comando `a360 watch` (`--no-scan`, `--duration`, `--state-db`); demonio `antivirus360d` con API JSON sobre Unix Socket (`ping`, `status`, `scan`, `incidents`, `shutdown`), control de acceso por `SO_PEERCRED` (root para operaciones privilegiadas), comandos `a360 daemon run|status` y unidad `deploy/systemd/antivirus360d.service` con hardening (`MemoryMax`, `ProtectSystem`, `ReadWritePaths`). Validado en `192.168.1.101`: eventos en tiempo real en `shadow/`, arranque real del demonio y consulta de estado por el socket. Pendiente: integrar el watchdog dentro del demonio, métricas de consumo y despliegue definitivo.
 - Convertir el CLI en un servicio `systemd` persistente con API FastAPI sobre Unix Socket (`/run/antivirus360/daemon.sock`) y base de datos SQLite WAL.
 - Implementar `antivirus360-watchdog` usando `fanotify` (`FAN_CLOSE_WRITE`) sobre `/home/virtual/site*/shadow/` con caché SHA-256 y cola con *debouncing*.
 - Medir impacto en CPU/RAM/I/O en `192.168.1.101` durante una instalación masiva de plugins WordPress.

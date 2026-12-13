@@ -1,0 +1,28 @@
+[Unit]
+Description=Antivirus360 security daemon
+Documentation=https://github.com/fjgroup/antivirus360
+After=network.target mariadb.service
+Wants=network.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=/opt/antivirus360/venv/bin/python -m antivirus360 daemon run --socket /run/antivirus360/daemon.sock --state-db /var/lib/antivirus360/state.db --socket-group apnscp --php-worker /opt/antivirus360/php-ast-worker/bin/worker.php
+Restart=on-failure
+RestartSec=5
+RuntimeDirectory=antivirus360
+RuntimeDirectoryMode=0750
+StateDirectory=antivirus360
+StateDirectoryMode=0700
+LimitNOFILE=65536
+MemoryMax=512M
+CPUQuota=50%
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/antivirus360 /run/antivirus360 /home/virtual
+ProtectHome=false
+
+[Install]
+WantedBy=multi-user.target

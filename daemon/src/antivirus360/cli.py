@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import socket
 import sys
 from pathlib import Path
 
@@ -24,6 +25,7 @@ from .cms import (
 )
 from .config import ScannerConfig
 from .core import StateStore
+from .daemon import DaemonConfig, run_daemon
 from .db import apply_findings, discover_databases, scan_database
 from .db.backend import PYMYSQL_AVAILABLE, PymysqlDatabase
 from .models import ScanReport, Severity
@@ -130,6 +132,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     watch.add_argument("--no-scan", action="store_true", help="solo registrar eventos, sin escanear")
     _add_engine_options(watch)
+
+    daemon = sub.add_parser("daemon", help="demonio antivirus360d sobre Unix Socket")
+    daemon_sub = daemon.add_subparsers(dest="daemon_command")
+    daemon_run = daemon_sub.add_parser("run", help="inicia el demonio en primer plano")
+    daemon_run.add_argument(
+        "--socket", type=Path, default=Path("/run/antivirus360/daemon.sock")
+    )
+    daemon_run.add_argument("--socket-group", default="apnscp", help="grupo dueño del socket")
+    daemon_run.add_argument("--socket-mode", default="0660", help="permisos octales del socket")
+    daemon_run.add_argument(
+        "--state-db", type=Path, default=Path("/var/lib/antivirus360/state.db")
+    )
+    _add_engine_options(daemon_run)
+    daemon_status = daemon_sub.add_parser("status", help="consulta el demonio en ejecución")
+    daemon_status.add_argument(
+        "--socket", type=Path, default=Path("/run/antivirus360/daemon.sock")
+    )
     return parser
 
 
@@ -176,6 +195,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_db(args)
     if args.command == "watch":
         return _run_watch(args)
+    if args.command == "daemon":
+        return _run_daemon(args)
     if args.command != "scan":
         parser.print_help()
         return 2
@@ -586,6 +607,69 @@ def _run_manifest(args: argparse.Namespace) -> int:
     save_manifest(args.output, manifest)
     print(f"{len(manifest)} archivos escritos en {args.output}")
     return 0
+
+
+def _run_daemon(args: argparse.Namespace) -> int:
+    if args.daemon_command == "status":
+        return _daemon_status(args.socket)
+    if args.daemon_command != "run":
+        print("a360: usa 'daemon run' o 'daemon status'", file=sys.stderr)
+        return 2
+    if sys.platform != "linux":
+        print("a360: el demonio Unix Socket solo está soportado en Linux", file=sys.stderr)
+        return 2
+    config = _config_from_args(args, require_paths=True)
+    try:
+        socket_mode = int(args.socket_mode, 8)
+    except ValueError:
+        print("a360: --socket-mode debe ser octal (ej. 0660)", file=sys.stderr)
+        return 2
+    scanner = Scanner(config)
+    daemon_config = DaemonConfig(
+        socket_path=args.socket,
+        state_db=args.state_db,
+        socket_mode=socket_mode,
+        socket_group=args.socket_group,
+    )
+    try:
+        run_daemon(daemon_config, scanner)
+    except OSError as exc:
+        print(f"a360: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        scanner.close()
+    return 0
+
+
+def _daemon_status(socket_path: Path) -> int:
+    try:
+        response = _daemon_request(socket_path, {"cmd": "status"})
+    except (OSError, ValueError) as exc:
+        print(f"a360: no se pudo conectar al demonio: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(response, indent=2, ensure_ascii=False))
+    return 0 if response.get("ok") else 2
+
+
+def _daemon_request(
+    socket_path: Path, request: dict[str, object], timeout: float = 5.0
+) -> dict[str, object]:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(timeout)
+        client.connect(str(socket_path))
+        client.sendall(json.dumps(request).encode("utf-8") + b"\n")
+        chunks: list[bytes] = []
+        while True:
+            chunk = client.recv(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            if chunk.endswith(b"\n"):
+                break
+    payload = b"".join(chunks).decode("utf-8", "replace").strip()
+    if not payload:
+        raise ValueError("respuesta vacía del demonio")
+    return json.loads(payload)
 
 
 def _run_watch(args: argparse.Namespace) -> int:
