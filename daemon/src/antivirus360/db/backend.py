@@ -1,0 +1,100 @@
+"""MariaDB/MySQL backend (optional pymysql dependency)."""
+
+from __future__ import annotations
+
+from typing import Any, Iterator
+
+from .discover import DbCredential
+
+try:  # optional dependency
+    import pymysql
+    from pymysql.cursors import DictCursor
+
+    PYMYSQL_AVAILABLE = True
+except Exception:  # pragma: no cover - depends on the host
+    pymysql = None  # type: ignore
+    DictCursor = None  # type: ignore
+    PYMYSQL_AVAILABLE = False
+
+
+class PymysqlDatabase:
+    def __init__(
+        self,
+        credential: DbCredential,
+        *,
+        connect_timeout: int = 5,
+        read_timeout: int = 30,
+    ) -> None:
+        if not PYMYSQL_AVAILABLE:
+            raise RuntimeError("pymysql no está instalado (pip install pymysql)")
+        self.credential = credential
+        self.connection = pymysql.connect(
+            host=credential.host,
+            port=credential.port,
+            user=credential.user,
+            password=credential.password,
+            database=credential.database,
+            connect_timeout=connect_timeout,
+            read_timeout=read_timeout,
+            charset="utf8mb4",
+            cursorclass=DictCursor,
+        )
+
+    def close(self) -> None:
+        self.connection.close()
+
+    def tables(self) -> list[str]:
+        with self.connection.cursor() as cursor:
+            cursor.execute("SHOW TABLES")
+            return [str(next(iter(row.values()))) for row in cursor.fetchall()]
+
+    def columns(self, table: str) -> list[tuple[str, str, bool]]:
+        with self.connection.cursor() as cursor:
+            cursor.execute(f"SHOW COLUMNS FROM {_q(table)}")
+            rows = cursor.fetchall()
+        return [
+            (str(row["Field"]), str(row["Type"]).split("(")[0], str(row["Key"]) == "PRI")
+            for row in rows
+        ]
+
+    def iter_rows(
+        self, table: str, columns: list[str], key_columns: list[str], batch: int = 500
+    ) -> Iterator[dict[str, Any]]:
+        selected = ", ".join(_q(column) for column in columns)
+        order = ", ".join(_q(column) for column in key_columns)
+        offset = 0
+        while True:
+            query = f"SELECT {selected} FROM {_q(table)} ORDER BY {order} LIMIT %s OFFSET %s"
+            with self.connection.cursor() as cursor:
+                cursor.execute(query, (batch, offset))
+                rows = cursor.fetchall()
+            for row in rows:
+                yield row
+            if len(rows) < batch:
+                break
+            offset += batch
+
+    def fetch_row(
+        self, table: str, keys: dict[str, Any], columns: list[str]
+    ) -> dict[str, Any] | None:
+        selected = ", ".join(_q(column) for column in columns)
+        where = " AND ".join(f"{_q(key)} = %s" for key in keys)
+        with self.connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT {selected} FROM {_q(table)} WHERE {where} LIMIT 1",
+                tuple(keys.values()),
+            )
+            return cursor.fetchone()
+
+    def update(self, table: str, keys: dict[str, Any], column: str, value: str) -> None:
+        where = " AND ".join(f"{_q(key)} = %s" for key in keys)
+        with self.connection.cursor() as cursor:
+            cursor.execute(
+                f"UPDATE {_q(table)} SET {_q(column)} = %s WHERE {where}",
+                (value, *keys.values()),
+            )
+        self.connection.commit()
+
+
+def _q(identifier: str) -> str:
+    return "`" + identifier.replace("`", "``") + "`"

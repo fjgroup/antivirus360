@@ -89,6 +89,57 @@ class Vault:
             _chmod(file, 0o600)
         return VaultEntry(incident_id, site_name, directory, metadata)
 
+    def store_blob(
+        self,
+        *,
+        site: str,
+        action: str,
+        identifier: str,
+        original: bytes,
+        proposed: bytes | None = None,
+        diff: str = "",
+        extra: dict[str, Any] | None = None,
+    ) -> VaultEntry:
+        """Snapshot of non-file data (e.g. a database row) for audit and rollback."""
+        incident_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + uuid.uuid4().hex[:8]
+        site_name = site or "unscoped"
+        site_dir = self.root / site_name
+        directory = site_dir / incident_id
+        _ensure_dir(self.root)
+        _ensure_dir(site_dir)
+        _ensure_dir(directory)
+
+        with gzip.open(directory / "original.bak.gz", "wb") as handle:
+            handle.write(original)
+        if proposed is not None:
+            with gzip.open(directory / "proposed.bak.gz", "wb") as handle:
+                handle.write(proposed)
+        if diff:
+            (directory / "patch.diff").write_text(diff, encoding="utf-8")
+
+        metadata: dict[str, Any] = {
+            "incident_id": incident_id,
+            "site": site_name,
+            "kind": "blob",
+            "path": identifier,
+            "logical_path": identifier,
+            "sha256_before": hashlib.sha256(original).hexdigest(),
+            "sha256_proposed": hashlib.sha256(proposed).hexdigest() if proposed is not None else None,
+            "sha256_after": None,
+            "action": action,
+            "rule_ids": [],
+            "created_at": _now(),
+            "applied_at": None,
+            "restored_at": None,
+            "tool_version": __version__,
+        }
+        if extra:
+            metadata.update(extra)
+        _write_metadata(directory, metadata)
+        for file in directory.iterdir():
+            _chmod(file, 0o600)
+        return VaultEntry(incident_id, site_name, directory, metadata)
+
     def mark_applied(self, incident_id: str, sha256_after: str) -> VaultEntry:
         entry = self.load(incident_id)
         metadata = dict(entry.metadata)
@@ -129,6 +180,8 @@ class Vault:
     def restore(self, incident_id: str, expected_path: str | Path | None = None) -> Path:
         entry = self.load(incident_id)
         metadata = entry.metadata
+        if metadata.get("kind") == "blob":
+            raise VaultError("este incidente es un snapshot de datos (BD), no un archivo restaurable")
         target = Path(str(metadata["path"]))
         if expected_path is not None and target != Path(expected_path).resolve():
             raise VaultError(f"el incidente pertenece a {target}, no a {expected_path}")

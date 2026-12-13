@@ -6,7 +6,7 @@ El pilar del proyecto es extirpar únicamente el código malicioso de archivos l
 
 ## Estado
 
-Fases 1, 2A y 2B implementadas y validadas en el laboratorio ApisCP (`192.168.1.101`, Rocky Linux 9.8, PHP 8.4, Python 3.9): CLI `a360` de escaneo **solo lectura**, worker AST en PHP, reglas YARA, **Vault** con snapshot + `diff` + rollback, escritura atómica, comandos `clean`/`restore`/`vault`, **verificación por checksums oficiales de WordPress** con restauración segura desde el paquete oficial, y **auditoría de Joomla/Moodle/Laravel** (manifiestos SHA-256 desde paquetes oficiales y coherencia `composer.lock` vs `vendor/`). 62 pruebas automatizadas en el laboratorio. En curso: limpiador de bases de datos (Fase 2C).
+Fase 2 completada y validada en el laboratorio ApisCP (`192.168.1.101`, Rocky Linux 9.8, PHP 8.4, Python 3.9) y contra MariaDB 11.4 real: CLI `a360` de escaneo **solo lectura**, worker AST en PHP, reglas YARA, **Vault** con snapshot + `diff` + rollback, escritura atómica, comandos `clean`/`restore`/`vault`, **verificación por checksums oficiales de WordPress** con restauración segura desde el paquete oficial, **auditoría de Joomla/Moodle/Laravel** (manifiestos SHA-256 y coherencia `composer.lock` vs `vendor/`), y **limpiador de bases de datos** consciente de la serialización PHP, con descubrimiento de credenciales por CMS, snapshot de fila en el Vault y backend MariaDB/MySQL (`pymysql`). 79 pruebas automatizadas en el laboratorio. Siguiente: Fase 3 (daemon + watchdog en tiempo real).
 
 ## Inicio rápido (desarrollo)
 

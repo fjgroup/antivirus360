@@ -94,6 +94,21 @@ def test_restore_rejects_other_path(tmp_path: Path) -> None:
         vault.restore(entry.incident_id, expected_path=tmp_path / "other.php")
 
 
+def test_store_blob_is_not_restorable_as_file(tmp_path: Path) -> None:
+    vault = Vault(tmp_path / "vault")
+    entry = vault.store_blob(
+        site="site1",
+        action="db_surgical",
+        identifier="wp_options.option_value",
+        original=b"original",
+        proposed=b"cleaned",
+    )
+
+    assert vault.load(entry.incident_id).metadata["kind"] == "blob"
+    with pytest.raises(VaultError):
+        vault.restore(entry.incident_id)
+
+
 def test_prune_removes_old_incidents(tmp_path: Path) -> None:
     target = tmp_path / "a.php"
     target.write_bytes(b"<?php echo 1;")

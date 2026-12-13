@@ -22,6 +22,8 @@ from .cms import (
     verify_wordpress,
 )
 from .config import ScannerConfig
+from .db import apply_findings, discover_databases, scan_database
+from .db.backend import PYMYSQL_AVAILABLE, PymysqlDatabase
 from .models import ScanReport, Severity
 from .paths import SitePathResolver
 from .scanner.engine import Scanner
@@ -104,6 +106,14 @@ def build_parser() -> argparse.ArgumentParser:
     manifest.add_argument("package", type=Path, help="paquete oficial (tar.gz/zip)")
     manifest.add_argument("--output", type=Path, required=True, help="manifiesto JSON de salida")
     manifest.add_argument("--strip-prefix", help="componente inicial a quitar (ej. wordpress, moodle)")
+
+    db = sub.add_parser("db", help="escanea bases de datos de sitios y planifica la limpieza")
+    db.add_argument("path", help="raíz del sitio (busca wp-config.php, configuration.php, config.php, .env)")
+    db.add_argument("--table", action="append", default=None, help="tabla concreta (repetible)")
+    db.add_argument("--max-rows", type=int, default=100_000, help="máximo de filas por tabla")
+    db.add_argument("--apply", action="store_true", help="escribir la limpieza (con snapshot en el Vault)")
+    db.add_argument("--vault", type=Path, default=DEFAULT_VAULT, help="raíz del Vault")
+    db.add_argument("--json", action="store_true")
     return parser
 
 
@@ -146,6 +156,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_cms(args)
     if args.command == "manifest":
         return _run_manifest(args)
+    if args.command == "db":
+        return _run_db(args)
     if args.command != "scan":
         parser.print_help()
         return 2
@@ -556,6 +568,81 @@ def _run_manifest(args: argparse.Namespace) -> int:
     save_manifest(args.output, manifest)
     print(f"{len(manifest)} archivos escritos en {args.output}")
     return 0
+
+
+def _run_db(args: argparse.Namespace) -> int:
+    credentials = discover_databases(args.path)
+    if not credentials:
+        print(f"a360: no se encontraron credenciales de base de datos en {args.path}", file=sys.stderr)
+        return 2
+    if not PYMYSQL_AVAILABLE:
+        print("a360: pymysql no está instalado (pip install pymysql)", file=sys.stderr)
+        return 2
+
+    payload: list[dict[str, object]] = []
+    exit_code = 0
+    vault = Vault(args.vault)
+    for credential in credentials:
+        site = SitePathResolver().resolve(credential.source).site
+        try:
+            database = PymysqlDatabase(credential)
+        except Exception as exc:
+            print(f"a360: no se pudo conectar a {credential.database}: {exc}", file=sys.stderr)
+            exit_code = 2
+            continue
+        try:
+            findings = scan_database(database, tables=args.table, max_rows=args.max_rows)
+            result = (
+                apply_findings(database, findings, vault, site=site, dry_run=not args.apply)
+                if findings
+                else {"applied": [], "skipped": []}
+            )
+        except Exception as exc:
+            print(f"a360: error escaneando {credential.database}: {exc}", file=sys.stderr)
+            exit_code = 2
+            continue
+        finally:
+            database.close()
+        payload.append(
+            {
+                "credential": credential.to_dict(),
+                "findings": [finding.to_dict() for finding in findings],
+                "result": result,
+            }
+        )
+        if findings:
+            exit_code = max(exit_code, 1)
+
+    if args.json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        for item in payload:
+            credential = item["credential"]
+            assert isinstance(credential, dict)
+            findings = item["findings"]
+            result = item["result"]
+            assert isinstance(findings, list) and isinstance(result, dict)
+            print(
+                f"\n{credential['cms']}  {credential['database']}@{credential['host']}"
+                f"  ({credential['source']})"
+            )
+            print(f"  hallazgos: {len(findings)}")
+            for finding in findings[:20]:
+                assert isinstance(finding, dict)
+                print(
+                    f"    - [{finding['severity']}] {finding['table']}.{finding['column']}"
+                    f"  {finding['rule_ids']}  {finding['paths']}"
+                )
+            applied = result.get("applied") or []
+            skipped = result.get("skipped") or []
+            if applied:
+                dry = bool(applied[0].get("dry_run"))
+                print(f"  acciones: {len(applied)} (dry_run={dry})")
+            if skipped:
+                print(f"  omitidos: {len(skipped)}")
+            if findings and not args.apply:
+                print("  Nada escrito: usa --apply para limpiar (con snapshot en el Vault).")
+    return exit_code
 
 
 def _run_cms_wordpress(args: argparse.Namespace) -> int:

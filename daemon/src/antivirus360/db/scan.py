@@ -1,0 +1,212 @@
+"""Serialization-aware database scanning for CMS content."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from dataclasses import dataclass
+from typing import Any, Callable, Iterator, Protocol
+
+from ..models import Severity
+from .serialized import SerializationError, looks_serialized, map_strings, serialize, unserialize
+
+TEXT_TYPES = {"tinytext", "text", "mediumtext", "longtext", "varchar", "char", "json"}
+MAX_VALUE_SIZE = 10 * 1024 * 1024
+
+
+class Database(Protocol):
+    def tables(self) -> list[str]: ...
+
+    def columns(self, table: str) -> list[tuple[str, str, bool]]: ...
+
+    def iter_rows(
+        self, table: str, columns: list[str], key_columns: list[str], batch: int = 500
+    ) -> Iterator[dict[str, Any]]: ...
+
+    def fetch_row(
+        self, table: str, keys: dict[str, Any], columns: list[str]
+    ) -> dict[str, Any] | None: ...
+
+    def update(self, table: str, keys: dict[str, Any], column: str, value: str) -> None: ...
+
+
+@dataclass
+class DbFinding:
+    table: str
+    column: str
+    keys: dict[str, Any]
+    rule_ids: list[str]
+    severity: Severity
+    paths: list[str]
+    snippet: str
+    cleanable: bool
+    replacement: str | None
+    original_sha256: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "table": self.table,
+            "column": self.column,
+            "keys": self.keys,
+            "rule_ids": self.rule_ids,
+            "severity": self.severity.value,
+            "paths": self.paths,
+            "snippet": self.snippet,
+            "cleanable": self.cleanable,
+            "original_sha256": self.original_sha256,
+        }
+
+
+_RULES: tuple[tuple[str, re.Pattern[str], Severity, bool], ...] = (
+    (
+        "A360-DB-HIDDEN-IFRAME",
+        re.compile(
+            r"<iframe\b[^>]*(?:display\s*:\s*none|width\s*=\s*['\"]?0|height\s*=\s*['\"]?0)[^>]*>.*?</iframe>",
+            re.IGNORECASE | re.DOTALL,
+        ),
+        Severity.HIGH,
+        True,
+    ),
+    (
+        "A360-DB-SCRIPT-EVAL",
+        re.compile(r"<script\b[^>]*>\s*(?:eval|document\.write\s*\(\s*unescape)", re.IGNORECASE | re.DOTALL),
+        Severity.HIGH,
+        True,
+    ),
+    (
+        "A360-DB-FROMCHARCODE",
+        re.compile(r"String\.fromCharCode\s*\((?:\s*\d+\s*,){20,}", re.IGNORECASE),
+        Severity.HIGH,
+        True,
+    ),
+    ("A360-DB-EVAL-BASE64", re.compile(r"eval\s*\(\s*base64_decode", re.IGNORECASE), Severity.CRITICAL, False),
+    (
+        "A360-DB-PHP-INPUT",
+        re.compile(r"\$_(?:POST|GET|REQUEST|COOKIE)\s*\[", re.IGNORECASE),
+        Severity.HIGH,
+        False,
+    ),
+    (
+        "A360-DB-SPAM-LINK",
+        re.compile(
+            r"<a\b[^>]+href=['\"]https?://[^'\"]*(?:viagra|cialis|casino|porn|payday|pharm)",
+            re.IGNORECASE,
+        ),
+        Severity.MEDIUM,
+        True,
+    ),
+)
+
+
+def analyze_value(table: str, column: str, keys: dict[str, Any], value: str) -> DbFinding | None:
+    if not value or len(value) > MAX_VALUE_SIZE:
+        return None
+    digest = hashlib.sha256(value.encode("utf-8", "replace")).hexdigest()
+
+    if looks_serialized(value):
+        try:
+            parsed = unserialize(value)
+        except SerializationError:
+            return None
+        state = _State()
+
+        def transform(leaf: str) -> str:
+            return state.inspect(leaf)
+
+        new_tree, changes = map_strings(parsed, transform)
+        if not state.rule_ids:
+            return None
+        replacement = serialize(new_tree) if state.cleanable else None
+        return DbFinding(
+            table=table,
+            column=column,
+            keys=keys,
+            rule_ids=sorted(set(state.rule_ids)),
+            severity=state.severity,
+            paths=[_format_path(path) for path, _, _ in changes],
+            snippet=state.snippet,
+            cleanable=state.cleanable,
+            replacement=replacement,
+            original_sha256=digest,
+        )
+
+    state = _State()
+    cleaned = state.inspect(value)
+    if not state.rule_ids:
+        return None
+    return DbFinding(
+        table=table,
+        column=column,
+        keys=keys,
+        rule_ids=sorted(set(state.rule_ids)),
+        severity=state.severity,
+        paths=["$"],
+        snippet=state.snippet,
+        cleanable=state.cleanable,
+        replacement=cleaned if state.cleanable else None,
+        original_sha256=digest,
+    )
+
+
+def scan_database(
+    database: Database,
+    *,
+    tables: list[str] | None = None,
+    max_rows: int = 100_000,
+    progress: Callable[[str], None] | None = None,
+) -> list[DbFinding]:
+    findings: list[DbFinding] = []
+    for table in tables or database.tables():
+        if progress:
+            progress(table)
+        columns = database.columns(table)
+        text_columns = [name for name, type_name, _ in columns if type_name.lower() in TEXT_TYPES]
+        key_columns = [name for name, _, is_primary in columns if is_primary]
+        if not text_columns or not key_columns:
+            continue
+        rows = 0
+        for row in database.iter_rows(table, text_columns + key_columns, key_columns):
+            rows += 1
+            if rows > max_rows:
+                break
+            keys = {key: row[key] for key in key_columns}
+            for column in text_columns:
+                value = row.get(column)
+                if not isinstance(value, str) or not value:
+                    continue
+                finding = analyze_value(table, column, keys, value)
+                if finding is not None:
+                    findings.append(finding)
+    return findings
+
+
+class _State:
+    def __init__(self) -> None:
+        self.rule_ids: list[str] = []
+        self.severity = Severity.INFO
+        self.snippet = ""
+        self.cleanable = True
+
+    def inspect(self, value: str) -> str:
+        cleaned = value
+        for rule_id, pattern, severity, auto_clean in _RULES:
+            matches = list(pattern.finditer(cleaned))
+            if not matches:
+                continue
+            self.rule_ids.append(rule_id)
+            if severity.rank > self.severity.rank:
+                self.severity = severity
+            if not self.snippet:
+                self.snippet = matches[0].group(0)[:160]
+            if auto_clean:
+                cleaned = pattern.sub("", cleaned)
+            else:
+                self.cleanable = False
+        return cleaned
+
+
+def _format_path(path: tuple[Any, ...]) -> str:
+    out = "$"
+    for part in path:
+        out += f"[{part}]" if isinstance(part, int) else f"['{part}']"
+    return out
