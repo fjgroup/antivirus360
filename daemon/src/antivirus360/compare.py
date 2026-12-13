@@ -138,13 +138,22 @@ def render_report(report: dict[str, Any]) -> str:
         elif row["clamav"] and not row["antivirus360"]:
             lines.append(f"{'':<10} {'':<48} solo ClamAV: {row['clamav_detail'][:60]}")
     lines.append("")
-    metric_header = f"{'métrica':<12} {'Antivirus360':>14} {'ClamAV':>14}"
+    metric_header = f"{'métrica':<24} {'Antivirus360':>14} {'ClamAV':>14}"
     lines.append(metric_header)
     lines.append("-" * len(metric_header))
     ours = report["metrics"]["antivirus360"]
     clam = report["metrics"]["clamav"]
-    for key in ("tp", "fp", "fn", "tn", "recall", "precision", "fp_rate"):
-        lines.append(f"{key:<12} {str(ours[key]):>14} {str(clam[key]):>14}")
+    labels = {
+        "tp": "aciertos (TP)",
+        "fp": "alarmas falsas (FP)",
+        "fn": "no detectados (FN)",
+        "tn": "correctos (TN)",
+        "recall": "cobertura (recall)",
+        "precision": "precisión",
+        "fp_rate": "tasa FP",
+    }
+    for key, label in labels.items():
+        lines.append(f"{label:<24} {str(ours[key]):>14} {str(clam[key]):>14}")
     lines.append("")
     lines.append("Recall    = de todo lo infectado, cuánto detecta (sube si no se le escapa nada).")
     lines.append("Precision = de lo que marca, cuánto es realmente malicioso (baja con falsos positivos).")
