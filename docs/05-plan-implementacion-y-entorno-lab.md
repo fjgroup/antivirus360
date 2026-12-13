@@ -137,6 +137,23 @@ flowchart LR
 
 ---
 
+## 3.1. Estrategia de Recursos y Validación antes de Retirar ClamAV
+
+**Decisión:** mantener ClamAV encendido con configuración por defecto y ampliar la RAM del VPS (4 GB → 6 GB). No se ajusta `MemoryMax` ni se apaga/enciende según la carga: una configuración estable y predecible.
+
+- ClamAV es el complemento para binarios, PDFs, adjuntos y archivos comprimidos; Antivirus360 cubre el código web (PHP/JS/HTML/`.htaccess`) y las bases de datos.
+- No se puede "hacer un ClamAV de bajo consumo con otras firmas": la memoria es del motor de firmas, no del origen de las firmas. Para firmas propias ya está YARA en Antivirus360.
+- Consumo medido: `clamd` ~1.1 GB RSS (pico 2.1 GB al recargar firmas, con una base de 197 MB en disco); `antivirus360d` ~29–38 MB RSS.
+
+**Validación antes de retirar ClamAV de la ruta web (criterios de salida):**
+1. Corpus comparativo: muestras sintéticas, webshells conocidos, EICAR y varios CMS limpios (WordPress, Joomla, Moodle, Laravel), ejecutando ClamAV y Antivirus360 sobre los mismos archivos.
+2. Paridad o mejor detección en web, con una tasa de falsos positivos documentada sobre los CMS limpios.
+3. En el VPS en observación durante 2–4 semanas: ambos motores activos, revisión de incidentes y de falsos positivos.
+4. Cero sitios roto tras la limpieza, y rollback probado desde el Vault.
+5. Presupuesto de recursos cumplido (< 250 MB de Antivirus360 en reposo) y watchdog sin eventos perdidos.
+
+Hasta cumplir esos criterios, ClamAV sigue activo. **Decisión: ClamAV se mantiene de forma permanente** para binarios, adjuntos, archivos comprimidos y correo (con 6 GB de RAM no hay motivo para retirarlo). Lo único que se evalúa retirar es su uso redundante en la ruta web, y solo si Antivirus360 demuestra paridad o mejor detección.
+
 ## 4. Criterios de Éxito del Proyecto (Definition of Done)
 
 1. **Cero sitios rotos tras limpieza:** Al inyectar malware conocido en `wp-config.php`, `functions.php`, `index.php` y `wp_options` de WordPress en `192.168.1.101`, Antivirus360 extirpa el código malicioso y el sitio responde `HTTP 200 OK` inmediatamente sin intervención manual.

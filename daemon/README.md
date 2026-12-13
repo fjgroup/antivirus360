@@ -14,6 +14,10 @@ PYTHONPATH=src python -m antivirus360 scan /ruta/a/escanclear \
 
 # Salida JSON a un archivo
 PYTHONPATH=src python -m antivirus360 scan /ruta/a/escanclear --json --output informe.json
+
+# Comparar Antivirus360 con ClamAV sobre un corpus etiquetado
+# (corpus/infected/... y corpus/clean/...)
+PYTHONPATH=src python -m antivirus360 compare /ruta/al/corpus --clamscan clamdscan
 ```
 
 Códigos de salida: `0` sin hallazgos, `1` hallazgos, `2` error.

@@ -23,6 +23,7 @@ from .cms import (
     verify_moodle,
     verify_wordpress,
 )
+from .compare import compare_corpus, render_report
 from .config import ScannerConfig
 from .core import StateStore
 from .daemon import DaemonConfig, run_daemon
@@ -175,6 +176,14 @@ def build_parser() -> argparse.ArgumentParser:
     simulate.add_argument("--keep", action="store_true", help="conservar el directorio de trabajo")
     simulate.add_argument("--json", action="store_true")
     _add_engine_options(simulate)
+
+    compare = sub.add_parser(
+        "compare", help="compara Antivirus360 con ClamAV sobre un corpus etiquetado"
+    )
+    compare.add_argument("corpus", type=Path, help="carpeta con infected/ y clean/")
+    compare.add_argument("--clamscan", default="clamscan", help="binario de ClamAV")
+    compare.add_argument("--json", action="store_true")
+    _add_engine_options(compare)
     return parser
 
 
@@ -225,6 +234,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_daemon(args)
     if args.command == "simulate":
         return _run_simulate(args)
+    if args.command == "compare":
+        return _run_compare(args)
     if args.command != "scan":
         parser.print_help()
         return 2
@@ -652,6 +663,20 @@ def _run_manifest(args: argparse.Namespace) -> int:
     save_manifest(args.output, manifest)
     print(f"{len(manifest)} archivos escritos en {args.output}")
     return 0
+
+
+def _run_compare(args: argparse.Namespace) -> int:
+    config = _config_from_args(args, require_paths=True)
+    try:
+        report = compare_corpus(args.corpus, config, clamscan=args.clamscan)
+    except FileNotFoundError as exc:
+        print(f"a360: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        print(render_report(report))
+    return 0 if report["parity"] else 1
 
 
 def _run_simulate(args: argparse.Namespace) -> int:
