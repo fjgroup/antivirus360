@@ -86,3 +86,11 @@ Imunify360 usa un proxy inverso para presentar un desafío JavaScript o CAPTCHA 
     2. Un navegador real resuelve el desafío en ~50–150 ms de forma transparente, recibe una cookie firmada HMAC válida por 24 horas y pasa normalmente a Apache/ApisCP.
     3. Bots simples (`curl`, `python-requests`, botnets HTTP sin motor JS) quedan bloqueados en el proxy sin consumir ni un solo worker de PHP-FPM ni consultas a MariaDB.
   - *(Nota: En servidores ApisCP donde Nginx no esté como proxy frontend por defecto, se recomienda comenzar con Nivel A — CrowdSec + `nftables` + ModSecurity — y habilitar Nivel B como servicio proxy opcional por puerto o en un nodo/VIP de prueba en VirtualBox `192.168.1.101`).*
+
+### Nivel C — Cloudflare como perímetro (recomendado si el cliente ya usa Cloudflare)
+Cuando el DNS del cliente está en Cloudflare (CNAME al servidor, o nameservers de Cloudflare), la mitigación de bots/DDoS del Nivel B pasa a ser responsabilidad del borde:
+- **IP real en el origen:** ApisCP carga `mod_cloudflare` con `CF-Connecting-IP` y proxies de confianza (verificado en el laboratorio), por lo que Fail2ban y ModSecurity ven la IP del visitante y no la de Cloudflare. Es crítico para no banear los rangos de Cloudflare.
+- **Cerrar el origen:** el firewall debe permitir 80/443 **solo** desde los rangos publicados de Cloudflare; si no, un atacante puede golpear la IP del origen directamente y saltarse el perímetro. SSH, correo y demás servicios quedan aparte.
+- **TLS:** usar certificado de origen de Cloudflare o Let's Encrypt por DNS-01 (HTTP-01 puede fallar detrás del proxy), con modo Full (Strict).
+- **Qué no cubre Cloudflare:** no limpia archivos infectados ni bases de datos. La capa de contenido sigue siendo de Antivirus360.
+- **Modelo final:** Cloudflare (perímetro) → firewall de origen → Rampart/Fail2ban (red, IP real) → ModSecurity + Virtual Patching → Snuffleupagus → Antivirus360 (limpieza quirúrgica, BD y rollback).

@@ -44,6 +44,23 @@ def test_php_hidden_in_image_is_scanned(tmp_path: Path) -> None:
     assert decision.kind == "php_disguised"
 
 
+def test_readme_with_php_snippet_is_not_scanned(tmp_path: Path) -> None:
+    path = tmp_path / "README.md"
+    path.write_text("# Demo\n\n```php\n<?php echo 1;\n```\n", encoding="utf-8")
+
+    assert not FileFilter().decide(path).scan
+
+
+def test_txt_starting_with_php_is_scanned(tmp_path: Path) -> None:
+    path = tmp_path / "shell.txt"
+    path.write_text("<?php system($_GET['c']);", encoding="utf-8")
+
+    decision = FileFilter().decide(path)
+
+    assert decision.scan
+    assert decision.kind == "php"
+
+
 def test_php_backup_is_scanned_as_php_not_disguised(tmp_path: Path) -> None:
     path = tmp_path / "index.php.old"
     path.write_text("<!DOCTYPE html>\n<?php echo 1; ?>", encoding="utf-8")

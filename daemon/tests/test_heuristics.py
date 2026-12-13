@@ -78,6 +78,28 @@ def test_htaccess_conditional_redirect_detected(fixtures_dir: Path) -> None:
     assert "A360-HTACCESS-CONDITIONAL-REWRITE" in rules
 
 
+def test_moodle_like_code_has_no_critical_findings(fixtures_dir: Path) -> None:
+    findings = scan_text(_read(fixtures_dir, "clean", "moodle_like.php"), "php")
+    rules = {f.rule_id for f in findings}
+
+    assert "A360-PHP-DECODER-SINK" not in rules
+    assert "A360-PHP-PREG-REPLACE-E" not in rules
+    assert "A360-PHP-ASSERT" not in rules
+    assert "A360-PHP-INPUT-TO-SINK" not in rules
+
+
+def test_real_preg_replace_e_is_detected(fixtures_dir: Path) -> None:
+    rules = {f.rule_id for f in scan_text(_read(fixtures_dir, "php", "preg_e_real.php"), "php")}
+
+    assert "A360-PHP-PREG-REPLACE-E" in rules
+
+
+def test_clean_js_location_variable_is_not_a_redirect(fixtures_dir: Path) -> None:
+    rules = {f.rule_id for f in scan_text(_read(fixtures_dir, "clean", "clean_location.js"), "js")}
+
+    assert "A360-REDIR-JS-LOCATION" not in rules
+
+
 def test_clean_php_has_no_findings(fixtures_dir: Path) -> None:
     assert scan_text(_read(fixtures_dir, "clean", "clean_theme.php"), "php") == []
 

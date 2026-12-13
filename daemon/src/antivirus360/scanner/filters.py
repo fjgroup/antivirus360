@@ -20,6 +20,10 @@ PHP_EXTENSIONS = {
 
 TEXT_EXTENSIONS = {".js", ".html", ".htm", ".shtml", ".xhtml", ".xml", ".css"}
 SPECIAL_NAMES = {".htaccess", ".user.ini"}
+# Documentación/configuración: un snippet `<?php` en un README no es un webshell.
+DOC_EXTENSIONS = {
+    ".md", ".txt", ".rst", ".json", ".lock", ".yml", ".yaml", ".ini", ".conf", ".log", ".xml",
+}
 # Contenedores donde PHP es un webshell camuflado, no un backup/script legítimo.
 MEDIA_EXTENSIONS = {
     ".jpg", ".jpeg", ".png", ".gif", ".ico", ".bmp", ".webp", ".svg",
@@ -74,6 +78,14 @@ class FileFilter:
             return FilterDecision(True, "html")
         if suffix == ".xml":
             return FilterDecision(True, "xml")
+
+        if suffix in DOC_EXTENSIONS:
+            stripped = head.lstrip().lower()
+            if stripped.startswith(b"<?php") or (
+                stripped.startswith(b"#!") and b"php" in stripped[:40]
+            ):
+                return FilterDecision(True, "php", "PHP entry point in a doc/config file")
+            return FilterDecision(False, "other", "documentation/config file")
 
         if b"<?php" in head.lower() or b"<?=" in head:
             if suffix in MEDIA_EXTENSIONS or _is_binary(head):

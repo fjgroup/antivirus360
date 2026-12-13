@@ -67,7 +67,12 @@ def _make(
 
 _SUPERGLOBAL = r"\$_(?:POST|GET|REQUEST|COOKIE|FILES)"
 _DECODER = r"(?:base64_decode|gzinflate|gzuncompress|gzdecode|str_rot13|hex2bin|convert_uudecode|strrev)"
-_SINK = r"(?:eval|assert|system|exec|shell_exec|passthru|popen|proc_open|include|include_once|require|require_once)"
+# Sinks acotados: una llamada real (con paréntesis) o un include/require.
+# Evita falsos positivos como la cadena 'execute' o un require_once lejano.
+_SINK_CALL = (
+    r"(?:eval|assert|system|exec|shell_exec|passthru|popen|proc_open)\s*\("
+    r"|(?:include|include_once|require|require_once)\b"
+)
 
 _PHP_RULES: tuple[tuple[str, re.Pattern[str], str, Severity, Remediation, str], ...] = (
     (
@@ -80,19 +85,11 @@ _PHP_RULES: tuple[tuple[str, re.Pattern[str], str, Severity, Remediation, str], 
     ),
     (
         "A360-PHP-ASSERT",
-        re.compile(r"\bassert\s*\(", re.IGNORECASE),
+        re.compile(r"(?<![>$:\w])assert\s*\(", re.IGNORECASE),
         "Uso de assert() como ejecutor",
-        Severity.MEDIUM,
+        Severity.LOW,
         Remediation.REVIEW,
         "assert() con una cadena ejecuta código en versiones antiguas de PHP.",
-    ),
-    (
-        "A360-PHP-PREG-REPLACE-E",
-        re.compile(r"preg_replace\s*\(\s*(['\"]).*?/e", re.IGNORECASE | re.DOTALL),
-        "preg_replace con modificador /e",
-        Severity.HIGH,
-        Remediation.SURGICAL,
-        "El modificador /e evalúa el reemplazo como código PHP.",
     ),
     (
         "A360-PHP-CREATE-FUNCTION",
@@ -168,11 +165,18 @@ _PHP_RULES: tuple[tuple[str, re.Pattern[str], str, Severity, Remediation, str], 
     ),
 )
 
-_COMBO_DECODER_SINK = re.compile(rf"{_DECODER}.*?{_SINK}|{_SINK}.*?{_DECODER}", re.IGNORECASE | re.DOTALL)
-_COMBO_SUPERGLOBAL_SINK = re.compile(
-    rf"{_SUPERGLOBAL}[^\n]{{0,300}}?{_SINK}|{_SINK}[^\n]{{0,300}}?{_SUPERGLOBAL}",
-    re.IGNORECASE | re.DOTALL,
+# Ventanas acotadas dentro de la misma sentencia ([^;]): precisión y rendimiento.
+_COMBO_DECODER_SINK = re.compile(
+    rf"(?:eval|assert|create_function)\s*\([^;]{{0,250}}{_DECODER}"
+    rf"|{_DECODER}[^;]{{0,250}}(?:eval|assert|create_function)\s*\(",
+    re.IGNORECASE,
 )
+_COMBO_SUPERGLOBAL_SINK = re.compile(
+    rf"{_SUPERGLOBAL}[^;]{{0,200}}(?:{_SINK_CALL})|(?:{_SINK_CALL})[^;]{{0,200}}{_SUPERGLOBAL}",
+    re.IGNORECASE,
+)
+# preg_replace: hay que mirar SOLO los modificadores del primer argumento.
+_PREG_REPLACE = re.compile(r"preg_replace\s*\(\s*(['\"])((?:\\.|(?!\1).){0,2000})\1([a-zA-Z]*)", re.IGNORECASE | re.DOTALL)
 _CHR_CHAIN = re.compile(r"(?:chr\s*\([^)]*\)\s*\.\s*){5,}", re.IGNORECASE)
 _WP_ADMIN_CREATE = re.compile(r"wp_insert_user.{0,600}administrator", re.IGNORECASE | re.DOTALL)
 
@@ -221,7 +225,7 @@ _REDIRECT_JS: tuple[tuple[str, re.Pattern[str], str, Severity, Remediation], ...
     (
         "A360-REDIR-JS-OBFUSCATED",
         re.compile(
-            r"location(?:\.href)?\s*(?:=|\.replace\s*\()\s*[^;\n]{0,160}(?:atob|unescape|fromCharCode)",
+            r"(?<![\w$])location(?:\.href)?\s*(?:=|\.replace\s*\()\s*[^;\n]{0,160}(?:atob|unescape|fromCharCode)",
             re.IGNORECASE,
         ),
         "Redirección JS con destino ofuscado",
@@ -232,8 +236,8 @@ _REDIRECT_JS: tuple[tuple[str, re.Pattern[str], str, Severity, Remediation], ...
         "A360-REDIR-JS-CONDITIONAL",
         re.compile(
             r"(?:navigator\.(?:userAgent|language|platform)|document\.referrer|screen\.(?:width|height)|resolvedOptions\(\)\.timeZone)"
-            r".{0,300}?(?:location(?:\.href)?\s*=|location\.replace\s*\()"
-            r"|(?:location(?:\.href)?\s*=|location\.replace\s*\()\s*.{0,300}?(?:navigator\.(?:userAgent|language)|document\.referrer)",
+            r".{0,300}?(?<![\w$])location(?:\.href)?\s*(?:=|\.replace\s*\()"
+            r"|(?<![\w$])location(?:\.href)?\s*(?:=|\.replace\s*\()\s*.{0,300}?(?:navigator\.(?:userAgent|language)|document\.referrer)",
             re.IGNORECASE | re.DOTALL,
         ),
         "Redirección JS condicionada por navegador, idioma o referencia",
@@ -242,7 +246,7 @@ _REDIRECT_JS: tuple[tuple[str, re.Pattern[str], str, Severity, Remediation], ...
     ),
     (
         "A360-REDIR-JS-LOCATION",
-        re.compile(r"(?:window\.|document\.)?location(?:\.href)?\s*=\s*['\"]https?://", re.IGNORECASE),
+        re.compile(r"(?<![\w$])(?:window\.|document\.)?location(?:\.href)?\s*=\s*['\"]https?://", re.IGNORECASE),
         "Redirección JS a un dominio externo",
         Severity.MEDIUM,
         Remediation.REVIEW,
@@ -358,11 +362,45 @@ def scan_php(text: str) -> list[Finding]:
             )
         )
 
+    findings.extend(_preg_e_findings(text))
     findings.extend(_redirect_findings(text, "php"))
     findings.extend(_entropy_findings(text))
     findings.extend(_long_line_findings(text))
     findings.extend(_hex_escape_findings(text))
     return _dedupe(findings)
+
+
+def _has_eval_modifier(pattern: str) -> bool:
+    """True when a PHP regex pattern uses the /e modifier (evaluates the replacement)."""
+    if not pattern:
+        return False
+    opening = pattern[0]
+    if opening.isalnum() or opening == "\\":
+        return False
+    closing = {"(": ")", "[": "]", "{": "}", "<": ">"}.get(opening, opening)
+    last = pattern.rfind(closing)
+    if last <= 0:
+        return False
+    return "e" in pattern[last + 1 :].lower()
+
+
+def _preg_e_findings(text: str) -> list[Finding]:
+    findings: list[Finding] = []
+    for match in _PREG_REPLACE.finditer(text):
+        if _has_eval_modifier(match.group(2)):
+            findings.append(
+                _make(
+                    "A360-PHP-PREG-REPLACE-E",
+                    "preg_replace con modificador /e",
+                    Severity.HIGH,
+                    Remediation.SURGICAL,
+                    _line_at(text, match.start()),
+                    _snippet(text, match.start()),
+                    "El modificador /e evalúa el reemplazo como código PHP.",
+                )
+            )
+            break
+    return findings
 
 
 def _entropy_findings(text: str) -> list[Finding]:
@@ -402,7 +440,7 @@ def _long_line_findings(text: str) -> list[Finding]:
                 _make(
                     "A360-PHP-VERY-LONG-LINE",
                     "Línea extremadamente larga",
-                    Severity.HIGH,
+                    Severity.MEDIUM,
                     Remediation.REVIEW,
                     number,
                     line[:80] + "...",
@@ -415,7 +453,7 @@ def _long_line_findings(text: str) -> list[Finding]:
                 _make(
                     "A360-PHP-LONG-LINE",
                     "Línea muy larga",
-                    Severity.MEDIUM,
+                    Severity.LOW,
                     Remediation.REVIEW,
                     number,
                     line[:80] + "...",
@@ -428,14 +466,14 @@ def _long_line_findings(text: str) -> list[Finding]:
 
 def _hex_escape_findings(text: str) -> list[Finding]:
     matches = list(re.finditer(r"\\x[0-9a-fA-F]{2}", text))
-    if len(matches) < 20:
+    if len(matches) < 40:
         return []
     first = matches[0]
     return [
         _make(
             "A360-PHP-HEX-ESCAPES",
             "Alta densidad de escapes hexadecimales",
-            Severity.HIGH,
+            Severity.LOW,
             Remediation.REVIEW,
             _line_at(text, first.start()),
             _snippet(text, first.start()),
@@ -556,7 +594,7 @@ _JS_RULES: tuple[tuple[str, re.Pattern[str], str, Severity, Remediation], ...] =
         "A360-JS-NEW-FUNCTION",
         re.compile(r"\bnew\s+Function\s*\(", re.IGNORECASE),
         "Constructor new Function()",
-        Severity.MEDIUM,
+        Severity.LOW,
         Remediation.REVIEW,
     ),
 )
