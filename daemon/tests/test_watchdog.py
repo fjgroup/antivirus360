@@ -4,7 +4,30 @@ from pathlib import Path
 
 from antivirus360.core import StateStore
 from antivirus360.watchdog import DebounceQueue, Monitor, parse_events
-from antivirus360.watchdog.fanotify import EVENT_HEADER, FAN_CLOSE_WRITE, FAN_Q_OVERFLOW
+from antivirus360.watchdog.fanotify import (
+    EVENT_HEADER,
+    FAN_CLOSE_WRITE,
+    FAN_Q_OVERFLOW,
+    mount_points_under,
+)
+
+
+def test_mount_points_under_includes_site_bind_mounts() -> None:
+    mountinfo = "\n".join(
+        [
+            "23 1 8:2 / / rw,relatime - ext4 /dev/sda2 rw",
+            "30 23 0:26 / /proc rw,nosuid - proc proc rw",
+            "31 23 0:27 / /home/virtual/site10/fst rw - ext4 /dev/sda2 rw",
+            "32 31 0:28 / /home/virtual/site10/fst/.socket/proc rw - proc proc rw",
+            "33 23 0:29 / /home/virtual/site10/fst/.socket/cgroup rw - cgroup2 cgroup2 rw",
+            "34 23 0:30 / /var/lib/pgsql rw - ext4 /dev/sda3 rw",
+        ]
+    )
+    points = mount_points_under("/home/virtual", mountinfo)
+    assert "/home/virtual/site10/fst" in [str(point) for point in points]
+    assert "/" in [str(point) for point in points]
+    assert "/var/lib/pgsql" not in [str(point) for point in points]
+    assert not any("proc" in str(point) or "cgroup" in str(point) for point in points)
 
 
 def test_state_cache_and_incidents(tmp_path: Path) -> None:

@@ -8,7 +8,7 @@ import os
 import platform
 import select
 import struct
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 FAN_CLOEXEC = 0x00000001
 FAN_NONBLOCK = 0x00000002
@@ -23,6 +23,42 @@ FAN_Q_OVERFLOW = 0x00004000
 
 AT_FDCWD = -100
 EVENT_HEADER = struct.Struct("=IBBHQii")  # event_len, vers, reserved, metadata_len, mask, fd, pid
+
+# Seudofilesystems que no contienen archivos de sitios: marcarlos solo añade ruido.
+PSEUDO_FILESYSTEMS = {
+    "proc", "sysfs", "cgroup", "cgroup2", "devpts", "mqueue", "securityfs",
+    "debugfs", "tracefs", "bpf", "pstore", "configfs", "fusectl", "hugetlbfs",
+    "autofs", "binfmt_misc", "devtmpfs", "rpc_pipefs", "nsfs",
+}
+
+
+def mount_points_under(root: str | Path, mountinfo: str) -> list[PurePosixPath]:
+    """Mount points at or below root plus the mount that contains root.
+
+    ApisCP monta cada sitio (``/home/virtual/siteN/fst``) como bind mount
+    independiente: marcar solo el mount de ``/home/virtual`` no vería sus
+    escrituras.
+    """
+    root_posix = PurePosixPath(Path(root).as_posix())
+    found: set[PurePosixPath] = set()
+    containing: PurePosixPath | None = None
+    for line in mountinfo.splitlines():
+        pre, _, post = line.partition(" - ")
+        fields = pre.split()
+        if len(fields) < 5 or not post:
+            continue
+        mountpoint = PurePosixPath(fields[4])
+        fstype = post.split()[0] if post.split() else ""
+        if fstype in PSEUDO_FILESYSTEMS:
+            continue
+        if mountpoint == root_posix or root_posix in mountpoint.parents:
+            found.add(mountpoint)
+        elif mountpoint == PurePosixPath("/") or mountpoint in root_posix.parents:
+            if containing is None or len(mountpoint.parts) > len(containing.parts):
+                containing = mountpoint
+    if containing is not None:
+        found.add(containing)
+    return sorted(found)
 
 
 def parse_events(data: bytes) -> list[tuple[int, int, int]]:
@@ -65,15 +101,26 @@ class FanotifySource:
             code = ctypes.get_errno()
             raise OSError(code, f"fanotify_init: {os.strerror(code)} (¿CAP_SYS_ADMIN?)")
 
+        try:
+            mountinfo = Path("/proc/self/mountinfo").read_text(encoding="utf-8")
+        except OSError:
+            mountinfo = ""
+        targets: list[Path] = []
         for path in paths:
-            target = str(Path(path).resolve())
+            if mountinfo:
+                targets.extend(mount_points_under(path, mountinfo))
+            else:
+                targets.append(Path(path).resolve())
+        self.mounts: list[str] = []
+        for target in dict.fromkeys(targets):
             result = self._libc.fanotify_mark(
-                self.fd, FAN_MARK_ADD | FAN_MARK_MOUNT, mask, AT_FDCWD, target.encode()
+                self.fd, FAN_MARK_ADD | FAN_MARK_MOUNT, mask, AT_FDCWD, str(target).encode()
             )
             if result != 0:
                 code = ctypes.get_errno()
                 os.close(self.fd)
                 raise OSError(code, f"fanotify_mark({target}): {os.strerror(code)}")
+            self.mounts.append(str(target))
         self.overflow = False
 
     def read(self, timeout: float) -> list[str]:

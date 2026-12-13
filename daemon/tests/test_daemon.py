@@ -11,7 +11,11 @@ def _daemon(tmp_path: Path) -> Daemon:
     scanner = Scanner(
         ScannerConfig(enable_yara=False, enable_php_ast=False, virtual_root=tmp_path / "virtual")
     )
-    config = DaemonConfig(socket_path=tmp_path / "daemon.sock", state_db=tmp_path / "state.db")
+    config = DaemonConfig(
+        socket_path=tmp_path / "daemon.sock",
+        state_db=tmp_path / "state.db",
+        vault_dir=tmp_path / "vault",
+    )
     return Daemon(config, scanner)
 
 
@@ -103,6 +107,21 @@ def test_scan_as_root(tmp_path: Path) -> None:
         daemon.state.close()
 
 
+def test_status_incident_count_is_site_scoped(tmp_path: Path) -> None:
+    daemon = _daemon(tmp_path)
+    try:
+        daemon.state.record_incident(
+            path="/a.php", action="review", severity="high", rule_ids=["R"], site="site1"
+        )
+        daemon.state.record_incident(
+            path="/b.php", action="review", severity="high", rule_ids=["R"], site="site2"
+        )
+        assert daemon.dispatch({"cmd": "status"}, peer_uid=0)["data"]["incidents"] == 2
+        assert daemon.dispatch({"cmd": "status", "site": "site1"}, peer_uid=0)["data"]["incidents"] == 1
+    finally:
+        daemon.state.close()
+
+
 def test_incidents_and_unknown_command(tmp_path: Path) -> None:
     daemon = _daemon(tmp_path)
     try:
@@ -112,5 +131,90 @@ def test_incidents_and_unknown_command(tmp_path: Path) -> None:
         incidents = daemon.dispatch({"cmd": "incidents", "site": "site1"}, peer_uid=0)
         assert incidents["data"][0]["path"] == "/x.php"
         assert daemon.dispatch({"cmd": "nope"}, peer_uid=0)["ok"] is False
+    finally:
+        daemon.state.close()
+
+
+def _malicious_site_file(tmp_path: Path) -> Path:
+    target = tmp_path / "virtual" / "site1" / "shadow" / "var" / "www" / "html" / "evil.php"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("<?php system($_POST['cmd']);", encoding="utf-8")
+    return target
+
+
+def test_whitelist_filters_scan_findings(tmp_path: Path) -> None:
+    target = _malicious_site_file(tmp_path)
+    daemon = _daemon(tmp_path)
+    try:
+        first = daemon.dispatch({"cmd": "scan", "path": str(target)}, peer_uid=0)
+        assert first["ok"] and first["data"]["findings_count"] >= 1
+        rule_ids = [
+            finding["rule_id"]
+            for result in first["data"]["results"]
+            for finding in result["findings"]
+        ]
+        added = daemon.dispatch(
+            {
+                "cmd": "whitelist_add",
+                "path": str(target),
+                "site": "site1",
+                "rule_ids": rule_ids,
+                "note": "falso positivo",
+            },
+            peer_uid=0,
+        )
+        assert added["ok"], added
+        second = daemon.dispatch({"cmd": "scan", "path": str(target)}, peer_uid=0)
+        assert second["ok"] and second["data"]["findings_count"] == 0
+        listed = daemon.dispatch({"cmd": "whitelist_list", "site": "site1"}, peer_uid=0)
+        assert listed["data"][0]["path"] == str(target.resolve())
+        row_id = listed["data"][0]["id"]
+        assert daemon.dispatch(
+            {"cmd": "whitelist_remove", "id": row_id, "site": "site1"}, peer_uid=0
+        )["ok"]
+        third = daemon.dispatch({"cmd": "scan", "path": str(target)}, peer_uid=0)
+        assert third["data"]["findings_count"] >= 1
+    finally:
+        daemon.state.close()
+
+
+def test_whitelist_rejects_foreign_site(tmp_path: Path) -> None:
+    target = _malicious_site_file(tmp_path)
+    daemon = _daemon(tmp_path)
+    try:
+        response = daemon.dispatch(
+            {"cmd": "whitelist_add", "path": str(target), "site": "site2"}, peer_uid=0
+        )
+        assert not response["ok"]
+        assert "no autorizado" in response["error"]
+    finally:
+        daemon.state.close()
+
+
+def test_restore_from_vault(tmp_path: Path) -> None:
+    target = _malicious_site_file(tmp_path)
+    original = b"<?php echo 'legit';"
+    target.write_bytes(original)
+    daemon = _daemon(tmp_path)
+    try:
+        entry = daemon.vault.store(
+            path=target,
+            original=original,
+            proposed=b"<?php echo 'cleaned';",
+            stat=target.stat(),
+            site="site1",
+        )
+        target.write_bytes(b"<?php echo 'cleaned';")
+        listed = daemon.dispatch({"cmd": "vault_list", "site": "site1"}, peer_uid=0)
+        assert [item["incident_id"] for item in listed["data"]] == [entry.incident_id]
+        denied = daemon.dispatch(
+            {"cmd": "restore", "incident_id": entry.incident_id, "site": "site2"}, peer_uid=0
+        )
+        assert not denied["ok"]
+        restored = daemon.dispatch(
+            {"cmd": "restore", "incident_id": entry.incident_id, "site": "site1"}, peer_uid=0
+        )
+        assert restored["ok"], restored
+        assert target.read_bytes() == original
     finally:
         daemon.state.close()

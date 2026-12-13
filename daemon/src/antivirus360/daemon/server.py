@@ -21,6 +21,7 @@ from .. import __version__
 from ..core import StateStore
 from ..paths import SitePathResolver
 from ..scanner import Scanner
+from ..vault import Vault, VaultError
 from ..watchdog import Monitor
 
 MAX_REQUEST = 1024 * 1024
@@ -37,6 +38,7 @@ class DaemonConfig:
     watch_paths: tuple[Path, ...] = ()
     watch_debounce: float = 0.15
     panel_user: str = "apnscp"
+    vault_dir: Path = Path("/var/lib/antivirus360/vault")
 
 
 class Daemon:
@@ -44,13 +46,14 @@ class Daemon:
         self.config = config
         self.scanner = scanner
         self.state = StateStore(config.state_db)
+        self.vault = Vault(config.vault_dir)
         self.started_at = time.time()
         self._stop: asyncio.Event | None = None
         self._watch_stop = threading.Event()
         self._watch_thread: threading.Thread | None = None
         self._monitor: Monitor | None = None
         self._watchdog_error: str | None = None
-        self._watch_counts = {"clean": 0, "infected": 0, "cached": 0}
+        self._watch_counts = {"clean": 0, "infected": 0, "cached": 0, "whitelisted": 0}
         self._watch_lock = threading.Lock()
         self._scanning: set[str] = set()
         self._scan_lock = threading.Lock()
@@ -61,13 +64,17 @@ class Daemon:
         if command == "ping":
             return {"ok": True, "data": {"pong": True, "version": __version__}}
         if command == "status":
+            site = request.get("site")
+            if isinstance(site, str) and site and not self._authorized_for_site(site, peer_uid):
+                return {"ok": False, "error": "no autorizado"}
+            scoped_site = site if isinstance(site, str) and site else None
             return {
                 "ok": True,
                 "data": {
                     "version": __version__,
                     "uptime_seconds": round(time.time() - self.started_at, 1),
                     "socket": str(self.config.socket_path),
-                    "incidents": len(self.state.list_incidents(limit=1000)),
+                    "incidents": len(self.state.list_incidents(site=scoped_site, limit=1000)),
                     "capabilities": self.scanner.capabilities(),
                     "watchdog": self.watchdog_status(),
                     "memory_rss_kb": _rss_kb(),
@@ -87,6 +94,7 @@ class Daemon:
                 return {"ok": False, "error": f"ya hay un escaneo en curso para {site}"}
             try:
                 report = self.scanner.scan(Path(path))
+                self._apply_whitelist(report)
             finally:
                 if site:
                     self._release_scan(site)
@@ -103,6 +111,79 @@ class Daemon:
                 limit = 50
             rows = self.state.list_incidents(site=site if isinstance(site, str) else None, limit=limit)
             return {"ok": True, "data": rows}
+        if command == "vault_list":
+            site = request.get("site")
+            if not isinstance(site, str) or not site:
+                return {"ok": False, "error": "site requerido"}
+            if not self._authorized_for_site(site, peer_uid):
+                return {"ok": False, "error": "no autorizado"}
+            entries = [entry.metadata for entry in self.vault.list(site)]
+            return {"ok": True, "data": entries}
+        if command == "restore":
+            incident_id = request.get("incident_id")
+            site = request.get("site")
+            if not isinstance(incident_id, str) or not incident_id:
+                return {"ok": False, "error": "falta incident_id"}
+            if not isinstance(site, str) or not site:
+                return {"ok": False, "error": "site requerido"}
+            if not self._authorized_for_site(site, peer_uid):
+                return {"ok": False, "error": "no autorizado"}
+            try:
+                entry = self.vault.load(incident_id)
+                if entry.site != site:
+                    return {"ok": False, "error": "no autorizado"}
+                target = self.vault.restore(incident_id)
+            except (VaultError, OSError) as exc:
+                return {"ok": False, "error": str(exc)}
+            return {"ok": True, "data": {"incident_id": incident_id, "path": str(target)}}
+        if command == "whitelist_add":
+            path = request.get("path")
+            site = request.get("site")
+            if not isinstance(path, str) or not path:
+                return {"ok": False, "error": "falta path"}
+            if not isinstance(site, str) or not site:
+                return {"ok": False, "error": "site requerido"}
+            resolved = SitePathResolver(self.scanner.config.virtual_root).resolve(path)
+            if resolved.site != site:
+                return {"ok": False, "error": "no autorizado"}
+            digest = request.get("sha256")
+            if digest is None:
+                digest = _file_sha256(Path(path))
+            if not isinstance(digest, str) or not digest:
+                return {"ok": False, "error": "no se pudo leer el archivo para calcular su hash"}
+            rule_ids = request.get("rule_ids") or []
+            if not isinstance(rule_ids, list):
+                return {"ok": False, "error": "rule_ids inválido"}
+            note = str(request.get("note", ""))[:200]
+            row = self.state.add_whitelist(
+                path=str(Path(path).resolve()),
+                site=site,
+                sha256=digest,
+                rule_ids=[str(rule) for rule in rule_ids],
+                note=note,
+            )
+            return {"ok": True, "data": row}
+        if command == "whitelist_list":
+            site = request.get("site")
+            if not isinstance(site, str) or not site:
+                return {"ok": False, "error": "site requerido"}
+            if not self._authorized_for_site(site, peer_uid):
+                return {"ok": False, "error": "no autorizado"}
+            return {"ok": True, "data": self.state.list_whitelist(site)}
+        if command == "whitelist_remove":
+            try:
+                row_id = int(request.get("id", 0))
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "id inválido"}
+            site = request.get("site")
+            if not isinstance(site, str) or not site:
+                return {"ok": False, "error": "site requerido"}
+            if not self._authorized_for_site(site, peer_uid):
+                return {"ok": False, "error": "no autorizado"}
+            removed = self.state.remove_whitelist(row_id, site=site)
+            if not removed:
+                return {"ok": False, "error": "entrada no encontrada"}
+            return {"ok": True, "data": {"id": row_id, "removed": True}}
         if command == "shutdown":
             return {"ok": True, "data": {"shutdown": True}}
         return {"ok": False, "error": f"comando desconocido: {command}"}
@@ -204,14 +285,34 @@ class Daemon:
         with self._watch_lock:
             self._watch_counts[verdict] += 1
         if findings:
+            remaining = [
+                finding
+                for finding in findings
+                if not self.state.is_whitelisted(str(path), digest, finding.rule_id)
+            ]
+            if not remaining:
+                with self._watch_lock:
+                    self._watch_counts["whitelisted"] += 1
+                return
             site = SitePathResolver().resolve(path).site
             self.state.record_incident(
                 path=str(path),
                 action=result.recommended_action.value,
                 severity=result.max_severity.value,
-                rule_ids=[finding.rule_id for finding in findings],
+                rule_ids=[finding.rule_id for finding in remaining],
                 site=site,
             )
+
+    def _apply_whitelist(self, report: Any) -> None:
+        """Drop findings covered by the whitelist (path + content + rule bound)."""
+        for result in report.results:
+            if not result.findings:
+                continue
+            result.findings = [
+                finding
+                for finding in result.findings
+                if not self.state.is_whitelisted(result.path, result.sha256, finding.rule_id)
+            ]
 
     # -- server ------------------------------------------------------------
     async def serve(self) -> None:
@@ -313,6 +414,17 @@ def _uid_for_user(name: str) -> int | None:
 
         return pwd.getpwnam(name).pw_uid
     except (ImportError, KeyError):
+        return None
+
+
+def _file_sha256(path: Path) -> str | None:
+    try:
+        digest = hashlib.sha256()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
         return None
 
 

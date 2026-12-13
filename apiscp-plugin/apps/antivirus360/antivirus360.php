@@ -33,26 +33,113 @@ class Page extends Page_Container
     public function getIncidents(int $limit = 50): array
     {
         $incidents = \cmd('antivirus360_incidents', $limit);
-        return is_array($incidents) ? array_values($incidents) : [];
+        if (!is_array($incidents) || isset($incidents['error'])) {
+            return [];
+        }
+        return array_values(array_filter(
+            $incidents,
+            static fn ($item): bool => is_array($item) && isset($item['path'])
+        ));
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    public function getVaultEntries(): array
+    {
+        $entries = \cmd('antivirus360_vault_list');
+        if (!is_array($entries) || isset($entries['error'])) {
+            return [];
+        }
+        return array_values(array_filter(
+            $entries,
+            static fn ($item): bool => is_array($item) && isset($item['incident_id'], $item['path'])
+        ));
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    public function getWhitelist(): array
+    {
+        $entries = \cmd('antivirus360_whitelist_list');
+        if (!is_array($entries) || isset($entries['error'])) {
+            return [];
+        }
+        return array_values(array_filter($entries, 'is_array'));
+    }
+
+    /**
+     * Restaura un archivo desde el Vault.
+     */
+    public function restore()
+    {
+        $incidentId = (string) ($_POST['incident_id'] ?? '');
+        if ($incidentId === '') {
+            error('falta el identificador del incidente');
+            return $this->index();
+        }
+        $result = \cmd('antivirus360_restore', $incidentId);
+        if (is_array($result) && !isset($result['error'])) {
+            info('Archivo restaurado desde el Vault: %s', $result['path'] ?? '');
+        } elseif (is_array($result) && isset($result['error'])) {
+            error('No se pudo restaurar: %s', $result['error']);
+        }
+        return $this->index();
+    }
+
+    /**
+     * Marca un incidente como falso positivo.
+     */
+    public function whitelist()
+    {
+        $id = (int) ($_POST['id'] ?? 0);
+        if ($id <= 0) {
+            error('incidente inválido');
+            return $this->index();
+        }
+        $result = \cmd('antivirus360_whitelist', $id);
+        if (is_array($result) && !isset($result['error'])) {
+            info('Añadido a la lista blanca: %s', $result['path'] ?? '');
+        } elseif (is_array($result) && isset($result['error'])) {
+            error('No se pudo añadir a la lista blanca: %s', $result['error']);
+        }
+        return $this->index();
+    }
+
+    /**
+     * Elimina una entrada de la lista blanca.
+     */
+    public function whitelistRemove()
+    {
+        $id = (int) ($_POST['id'] ?? 0);
+        if ($id <= 0) {
+            error('entrada inválida');
+            return $this->index();
+        }
+        $result = \cmd('antivirus360_whitelist_remove', $id);
+        if (is_array($result) && !isset($result['error'])) {
+            info('Entrada de la lista blanca eliminada');
+        } elseif (is_array($result) && isset($result['error'])) {
+            error('No se pudo eliminar: %s', $result['error']);
+        }
+        return $this->index();
     }
 
     /**
      * Lanza un escaneo del sitio y vuelve al panel con el resultado.
      */
-    public function scan(): \Illuminate\Http\RedirectResponse
+    public function scan()
     {
         $result = \cmd('antivirus360_scan');
-        if ($result === false) {
-            return back()->with(
-                'error',
-                'No se pudo iniciar el escaneo: el daemon no responde o ya hay uno en curso para tu cuenta.'
-            );
+        if (is_array($result) && !isset($result['error'])) {
+            $files = (int) ($result['files_scanned'] ?? 0);
+            $findings = (int) ($result['findings_count'] ?? 0);
+            info('Escaneo completado: %d archivo(s) revisados, %d hallazgo(s).', $files, $findings);
+        } elseif (is_array($result) && isset($result['error'])) {
+            error('No se pudo completar el escaneo: %s', $result['error']);
         }
-        $files = (int) ($result['files_scanned'] ?? 0);
-        $findings = (int) ($result['findings_count'] ?? 0);
-        return back()->with(
-            'message',
-            "Escaneo completado: {$files} archivo(s) revisados, {$findings} hallazgo(s)."
-        );
+        // Si devolvió false, el módulo ya dejó el motivo en el buffer de mensajes.
+        return $this->index();
     }
 }

@@ -23,8 +23,8 @@ for ROLE in site admin; do
   fi
   if ! grep -q antivirus360 "$FILE"; then
     cp -a "$FILE" "$FILE.bak-a360"
-    printf '\n$templateClass->create_link(%s, %s, true, null, %s);\n' \
-      "'Antivirus360'" "'/apps/antivirus360'" "''" >> "$FILE"
+    printf '\n$templateClass->create_link(%s, %s, true, %s, %s);\n' \
+      "'Antivirus360'" "'/apps/antivirus360'" "'<i class=\"fa fa-shield\"></i>'" "''" >> "$FILE"
   fi
 done
 

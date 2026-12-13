@@ -1,89 +1,272 @@
+@extends('theme::layout')
+
+@section('content')
 @php
+    $isAdmin = \UCard::get()->is('admin');
     $status = $Page->getStatus();
     $incidents = $Page->getIncidents();
+    $vault = $isAdmin ? [] : $Page->getVaultEntries();
+    $whitelist = $isAdmin ? [] : $Page->getWhitelist();
+    $watchdog = is_array($status['watchdog'] ?? null) ? $status['watchdog'] : [];
+    $csrf = \Session::get(\Auth_UI::CSRF_KEY, '');
 @endphp
 
-<div class="row">
-    <div class="col-12">
-        <h2 class="mb-3">Antivirus360</h2>
-
-        @if (session('message'))
-            <div class="alert alert-success">{{ session('message') }}</div>
+<div class="row mb-3">
+    <div class="col-12 d-flex flex-wrap justify-content-between align-items-center">
+        <h2 class="mb-0"><i class="fa fa-shield mr-1"></i> Antivirus360</h2>
+        @if (!$isAdmin)
+            <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/scan" class="mb-0">
+                <input type="hidden" name="_token" value="{{ \Session::get(\Auth_UI::CSRF_KEY, '') }}">
+                <button type="submit" class="btn btn-primary">
+                    <i class="fa fa-search"></i> Escanear mi sitio
+                </button>
+            </form>
         @endif
-        @if (session('error'))
-            <div class="alert alert-danger">{{ session('error') }}</div>
-        @endif
+    </div>
+</div>
 
-        <form method="POST" action="{{ url()->current() }}/scan" class="mb-3">
-            <input type="hidden" name="_token" value="{{ \Session::get(\Auth_UI::CSRF_KEY, '') }}">
-            <button type="submit" class="btn btn-primary">
-                Escanear mi sitio
-            </button>
-            <span class="text-muted ml-2">Solo se analiza la carpeta de tu cuenta; un escaneo a la vez.</span>
-        </form>
+@if (!$isAdmin && !empty($incidents))
+    <div class="alert alert-info small">
+        <i class="fa fa-info-circle"></i>
+        <strong>¿Qué hago con un incidente?</strong>
+        Revisa la ruta y las reglas. Si es un falso positivo, pulsa <em>Whitelist</em>.
+        Si se aplicó una limpieza y algo se rompió, restaura la copia desde el Vault.
+        El panel nunca pone en cuarentena archivos web por su cuenta: la limpieza quirúrgica
+        se ejecuta desde el CLI del servidor.
+    </div>
+@endif
 
-        @if (!empty($status['error']))
-            <div class="alert alert-warning">
-                Daemon de Antivirus360: {{ $status['error'] }}
-            </div>
-        @elseif (empty($status))
-            <div class="alert alert-warning">
-                El daemon de Antivirus360 no está disponible o no respondió.
-            </div>
-        @else
-            <div class="card mb-3">
+@if (!empty($status['error']))
+    <div class="alert alert-warning">
+        <i class="fa fa-plug"></i> Daemon de Antivirus360: {{ $status['error'] }}
+    </div>
+@elseif (empty($status))
+    <div class="alert alert-warning">
+        <i class="fa fa-plug"></i> El daemon de Antivirus360 no está disponible o no respondió.
+    </div>
+@else
+    <div class="row">
+        <div class="col-sm-6 col-xl-3 mb-3">
+            <div class="card h-100">
                 <div class="card-body">
-                    <h5 class="card-title">Estado del daemon</h5>
-                    <dl class="row mb-0">
-                        <dt class="col-sm-3">Versión</dt>
-                        <dd class="col-sm-9">{{ $status['version'] ?? 'desconocida' }}</dd>
-                        <dt class="col-sm-3">Tiempo activo</dt>
-                        <dd class="col-sm-9">{{ $status['uptime_seconds'] ?? 0 }} s</dd>
-                        <dt class="col-sm-3">Incidentes</dt>
-                        <dd class="col-sm-9">{{ $status['incidents'] ?? 0 }}</dd>
-                        @if (!empty($status['watchdog']))
-                            <dt class="col-sm-3">Watchdog</dt>
-                            <dd class="col-sm-9">
-                                {{ !empty($status['watchdog']['running']) ? 'activo' : 'detenido' }}
-                            </dd>
-                        @endif
-                    </dl>
+                    <div class="text-muted text-uppercase small">Versión</div>
+                    <div class="h4 mb-0"><i class="fa fa-code text-primary"></i> {{ $status['version'] ?? '?' }}</div>
                 </div>
             </div>
-        @endif
-
-        <div class="card">
-            <div class="card-body">
-                <h5 class="card-title">Últimos incidentes</h5>
-                @if (empty($incidents))
-                    <p class="text-muted mb-0">Sin incidentes registrados.</p>
-                @else
-                    <div class="table-responsive">
-                        <table class="table table-sm table-striped mb-0">
-                            <thead>
-                                <tr>
-                                    <th>Fecha</th>
-                                    <th>Ruta</th>
-                                    <th>Acción</th>
-                                    <th>Severidad</th>
-                                    <th>Reglas</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                @foreach ($incidents as $incident)
-                                    <tr>
-                                        <td>{{ date('Y-m-d H:i', (int) ($incident['created_at'] ?? 0)) }}</td>
-                                        <td class="text-break">{{ $incident['path'] ?? '' }}</td>
-                                        <td>{{ $incident['action'] ?? '' }}</td>
-                                        <td>{{ $incident['severity'] ?? '' }}</td>
-                                        <td>{{ implode(', ', (array) ($incident['rule_ids'] ?? [])) }}</td>
-                                    </tr>
-                                @endforeach
-                            </tbody>
-                        </table>
+        </div>
+        <div class="col-sm-6 col-xl-3 mb-3">
+            <div class="card h-100">
+                <div class="card-body">
+                    <div class="text-muted text-uppercase small">Tiempo activo</div>
+                    <div class="h4 mb-0"><i class="fa fa-clock-o text-primary"></i> {{ gmdate('H:i:s', (int) ($status['uptime_seconds'] ?? 0)) }}</div>
+                </div>
+            </div>
+        </div>
+        <div class="col-sm-6 col-xl-3 mb-3">
+            <div class="card h-100">
+                <div class="card-body">
+                    <div class="text-muted text-uppercase small">Incidentes</div>
+                    <div class="h4 mb-0"><i class="fa fa-bug text-danger"></i> {{ $status['incidents'] ?? 0 }}</div>
+                </div>
+            </div>
+        </div>
+        <div class="col-sm-6 col-xl-3 mb-3">
+            <div class="card h-100">
+                <div class="card-body">
+                    <div class="text-muted text-uppercase small">Vigilancia en tiempo real</div>
+                    <div class="h4 mb-0">
+                        @if (!empty($watchdog['running']))
+                            <span class="badge badge-success"><i class="fa fa-eye"></i> activa</span>
+                        @else
+                            <span class="badge badge-secondary"><i class="fa fa-eye-slash"></i> detenida</span>
+                        @endif
                     </div>
-                @endif
+                    @if (!empty($status['memory_rss_kb']))
+                        <div class="small text-muted mt-1">{{ round($status['memory_rss_kb'] / 1024) }} MB RAM</div>
+                    @endif
+                </div>
             </div>
         </div>
     </div>
+@endif
+
+<div class="card">
+    <div class="card-header d-flex justify-content-between align-items-center">
+        <span><i class="fa fa-history"></i> Últimos incidentes</span>
+        <span class="small text-muted">Solo se analiza la carpeta de tu cuenta</span>
+    </div>
+    @if (empty($incidents))
+        <div class="card-body text-center text-muted py-5">
+            <i class="fa fa-shield fa-3x mb-3 text-success"></i>
+            <p class="mb-0">Sin incidentes registrados.</p>
+        </div>
+    @else
+        <div class="table-responsive">
+            <table class="table table-sm table-striped table-hover mb-0">
+                <thead>
+                    <tr>
+                        <th>Fecha</th>
+                        <th>Ruta</th>
+                        <th>Acción</th>
+                        <th>Severidad</th>
+                        <th>Reglas</th>
+                        <th>Acciones</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach ($incidents as $incident)
+                        @php
+                            $severity = $incident['severity'] ?? 'info';
+                            $badge = match ($severity) {
+                                'critical' => 'danger',
+                                'high' => 'warning',
+                                'medium' => 'info',
+                                'low' => 'secondary',
+                                default => 'light',
+                            };
+                        @endphp
+                        <tr>
+                            <td class="text-nowrap">{{ date('Y-m-d H:i', (int) ($incident['created_at'] ?? 0)) }}</td>
+                            <td class="text-break">{{ $incident['path'] ?? '' }}</td>
+                            <td>{{ $incident['action'] ?? '' }}</td>
+                            <td><span class="badge badge-{{ $badge }}" @if ($badge === 'light') style="color: #212529; background: #f8f9fa; border: 1px solid #dee2e6;" @endif>{{ $severity }}</span></td>
+                            <td class="small">
+                                @php $ruleList = (array) ($incident['rule_ids'] ?? []); @endphp
+                                @forelse ($ruleList as $rule)
+                                    <span class="badge d-block text-left mb-1"
+                                          style="white-space: normal; word-break: break-all; color: #212529; background: #f8f9fa; border: 1px solid #dee2e6;">{{ $rule }}</span>
+                                @empty
+                                    <span class="text-muted">-</span>
+                                @endforelse
+                            </td>
+                            <td class="text-nowrap">
+                                @if (!$isAdmin)
+                                    <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/whitelist" class="mb-0">
+                                        <input type="hidden" name="_token" value="{{ $csrf }}">
+                                        <input type="hidden" name="id" value="{{ (int) ($incident['id'] ?? 0) }}">
+                                        <button type="submit" class="btn btn-sm btn-outline-secondary" title="Marcar como falso positivo (ruta + hash + reglas)">
+                                            <i class="fa fa-check-circle"></i> Whitelist
+                                        </button>
+                                    </form>
+                                @endif
+                            </td>
+                        </tr>
+                    @endforeach
+                </tbody>
+            </table>
+        </div>
+    @endif
 </div>
+
+@if (!$isAdmin)
+<div class="card mt-3">
+    <div class="card-header d-flex justify-content-between align-items-center">
+        <span><i class="fa fa-undo"></i> Copias restaurables (Vault)</span>
+        <span class="small text-muted">Rollback con hash verificado</span>
+    </div>
+    @if (empty($vault))
+        <div class="card-body text-center text-muted py-4">
+            <i class="fa fa-archive fa-2x mb-2"></i>
+            <p class="mb-0">No hay copias de seguridad pendientes.</p>
+        </div>
+    @else
+        <div class="table-responsive">
+            <table class="table table-sm table-striped mb-0">
+                <thead>
+                    <tr>
+                        <th>Fecha</th>
+                        <th>Ruta</th>
+                        <th>Acción</th>
+                        <th>Estado</th>
+                        <th></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach ($vault as $entry)
+                        @php
+                            $restored = !empty($entry['restored_at']);
+                        @endphp
+                        <tr>
+                            <td class="text-nowrap">{{ $entry['created_at'] ?? '' }}</td>
+                            <td class="text-break">{{ $entry['path'] ?? '' }}</td>
+                            <td>{{ $entry['action'] ?? '' }}</td>
+                            <td>
+                                @if ($restored)
+                                    <span class="badge badge-success">restaurado</span>
+                                @else
+                                    <span class="badge badge-warning">pendiente</span>
+                                @endif
+                            </td>
+                            <td class="text-right">
+                                @if (!$restored && empty($entry['kind']))
+                                    <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/restore" class="mb-0">
+                                        <input type="hidden" name="_token" value="{{ $csrf }}">
+                                        <input type="hidden" name="incident_id" value="{{ $entry['incident_id'] }}">
+                                        <button type="submit" class="btn btn-sm btn-outline-primary">
+                                            <i class="fa fa-undo"></i> Restaurar
+                                        </button>
+                                    </form>
+                                @endif
+                            </td>
+                        </tr>
+                    @endforeach
+                </tbody>
+            </table>
+        </div>
+    @endif
+</div>
+
+<div class="card mt-3">
+    <div class="card-header d-flex justify-content-between align-items-center">
+        <span><i class="fa fa-list-alt"></i> Lista blanca</span>
+        <span class="small text-muted">Ruta + hash + reglas: no se vuelve a alertar</span>
+    </div>
+    @if (empty($whitelist))
+        <div class="card-body text-center text-muted py-4">
+            <i class="fa fa-filter fa-2x mb-2"></i>
+            <p class="mb-0">Sin excepciones registradas.</p>
+        </div>
+    @else
+        <div class="table-responsive">
+            <table class="table table-sm table-striped mb-0">
+                <thead>
+                    <tr>
+                        <th>Fecha</th>
+                        <th>Ruta</th>
+                        <th>Hash</th>
+                        <th>Reglas</th>
+                        <th></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach ($whitelist as $entry)
+                        @php $entryRules = (array) ($entry['rule_ids'] ?? []); @endphp
+                        <tr>
+                            <td class="text-nowrap">{{ date('Y-m-d H:i', (int) ($entry['created_at'] ?? 0)) }}</td>
+                            <td class="text-break">{{ $entry['path'] ?? '' }}</td>
+                            <td><code>{{ substr((string) ($entry['sha256'] ?? ''), 0, 12) }}</code></td>
+                            <td>
+                                @forelse ($entryRules as $rule)
+                                    <span class="badge" style="color: #212529; background: #f8f9fa; border: 1px solid #dee2e6;">{{ $rule }}</span>
+                                @empty
+                                    <span class="badge" style="color: #212529; background: #f8f9fa; border: 1px solid #dee2e6;">todas</span>
+                                @endforelse
+                            </td>
+                            <td class="text-right">
+                                <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/whitelist-remove" class="mb-0">
+                                    <input type="hidden" name="_token" value="{{ $csrf }}">
+                                    <input type="hidden" name="id" value="{{ (int) ($entry['id'] ?? 0) }}">
+                                    <button type="submit" class="btn btn-sm btn-outline-danger">
+                                        <i class="fa fa-times"></i> Quitar
+                                    </button>
+                                </form>
+                            </td>
+                        </tr>
+                    @endforeach
+                </tbody>
+            </table>
+        </div>
+    @endif
+</div>
+@endif
+@endsection

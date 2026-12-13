@@ -19,15 +19,32 @@ class Antivirus360_Module extends Module_Skeleton
         'status' => PRIVILEGE_SITE | PRIVILEGE_USER | PRIVILEGE_ADMIN,
         'incidents' => PRIVILEGE_SITE | PRIVILEGE_USER | PRIVILEGE_ADMIN,
         'scan' => PRIVILEGE_SITE | PRIVILEGE_ADMIN,
+        'vault_list' => PRIVILEGE_SITE | PRIVILEGE_USER,
+        'whitelist_list' => PRIVILEGE_SITE | PRIVILEGE_USER,
+        'restore' => PRIVILEGE_SITE,
+        'whitelist' => PRIVILEGE_SITE,
+        'whitelist_remove' => PRIVILEGE_SITE,
         'daemon_status' => PRIVILEGE_ADMIN,
     ];
+
+    /**
+     * Identificador interno del sitio (siteN), nunca el dominio.
+     */
+    private function siteId(): string
+    {
+        if (!$this->site) {
+            return '';
+        }
+        return basename(dirname($this->domain_fs_path()));
+    }
 
     /**
      * Estado del daemon (versión, uptime, watchdog, consumo).
      */
     public function status(): array|false
     {
-        return $this->daemon('status');
+        $site = $this->siteId();
+        return $this->daemon('status', $site !== '' ? ['site' => $site] : []);
     }
 
     /**
@@ -35,8 +52,12 @@ class Antivirus360_Module extends Module_Skeleton
      */
     public function incidents(int $limit = 50): array|false
     {
+        $site = $this->siteId();
+        if ($site === '') {
+            return [];
+        }
         return $this->daemon('incidents', [
-            'site' => $this->site,
+            'site' => $site,
             'limit' => max(1, min($limit, 200)),
         ]);
     }
@@ -46,8 +67,11 @@ class Antivirus360_Module extends Module_Skeleton
      */
     public function scan(string $path = ''): array|false
     {
-        $base = '/home/virtual/' . $this->site;
-        $target = $path !== '' ? $path : $base . '/fst/var/www';
+        if (!$this->site) {
+            return error('el escaneo requiere una cuenta de sitio');
+        }
+        $base = $this->domain_fs_path();
+        $target = $path !== '' ? $path : $base . '/var/www';
         $real = realpath($target);
         $baseReal = realpath($base);
         if ($real === false || $baseReal === false) {
@@ -57,6 +81,82 @@ class Antivirus360_Module extends Module_Skeleton
             return error('ruta fuera del sitio');
         }
         return $this->daemon('scan', ['path' => $real]);
+    }
+
+    /**
+     * Copias del Vault disponibles para restaurar en el sitio.
+     */
+    public function vault_list(): array|false
+    {
+        $site = $this->siteId();
+        if ($site === '') {
+            return [];
+        }
+        return $this->daemon('vault_list', ['site' => $site]);
+    }
+
+    /**
+     * Restaura un archivo desde una copia del Vault (rollback completo).
+     */
+    public function restore(string $incidentId): array|false
+    {
+        $site = $this->siteId();
+        if ($site === '') {
+            return error('la restauración requiere una cuenta de sitio');
+        }
+        if (preg_match('/^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$/', $incidentId) !== 1) {
+            return error('identificador de incidente inválido');
+        }
+        return $this->daemon('restore', ['incident_id' => $incidentId, 'site' => $site]);
+    }
+
+    /**
+     * Marca como falso positivo un incidente (lista blanca por ruta + hash + reglas).
+     */
+    public function whitelist(int $id): array|false
+    {
+        $site = $this->siteId();
+        if ($site === '') {
+            return error('la lista blanca requiere una cuenta de sitio');
+        }
+        $incidents = $this->daemon('incidents', ['site' => $site, 'limit' => 500]);
+        if (!is_array($incidents)) {
+            return error('no se pudieron leer los incidentes');
+        }
+        foreach ($incidents as $incident) {
+            if ((int) ($incident['id'] ?? 0) === $id) {
+                return $this->daemon('whitelist_add', [
+                    'path' => (string) ($incident['path'] ?? ''),
+                    'site' => $site,
+                    'rule_ids' => (array) ($incident['rule_ids'] ?? []),
+                ]);
+            }
+        }
+        return error('incidente no encontrado');
+    }
+
+    /**
+     * Entradas activas de la lista blanca del sitio.
+     */
+    public function whitelist_list(): array|false
+    {
+        $site = $this->siteId();
+        if ($site === '') {
+            return [];
+        }
+        return $this->daemon('whitelist_list', ['site' => $site]);
+    }
+
+    /**
+     * Elimina una entrada de la lista blanca.
+     */
+    public function whitelist_remove(int $id): array|false
+    {
+        $site = $this->siteId();
+        if ($site === '') {
+            return error('la lista blanca requiere una cuenta de sitio');
+        }
+        return $this->daemon('whitelist_remove', ['id' => $id, 'site' => $site]);
     }
 
     /**

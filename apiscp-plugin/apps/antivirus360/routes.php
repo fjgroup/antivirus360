@@ -6,3 +6,6 @@ use Illuminate\Support\Facades\Route;
 
 Route::get('', 'Page@index');
 Route::post('scan', 'Page@scan');
+Route::post('restore', 'Page@restore');
+Route::post('whitelist', 'Page@whitelist');
+Route::post('whitelist-remove', 'Page@whitelistRemove');
