@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from .cms import WordpressError, restore_wordpress, verify_wordpress
 from .config import ScannerConfig
 from .models import ScanReport, Severity
 from .paths import SitePathResolver
@@ -60,6 +61,23 @@ def build_parser() -> argparse.ArgumentParser:
     vault.add_argument("--vault", type=Path, default=DEFAULT_VAULT, help="raíz del Vault")
     vault.add_argument("--site", help="filtrar por sitio (siteXX)")
     vault.add_argument("--json", action="store_true")
+
+    cms = sub.add_parser("cms", help="verifica la integridad de WordPress por checksums oficiales")
+    cms.add_argument("path", help="raíz del sitio WordPress")
+    cms.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=Path("/var/lib/antivirus360/checksums"),
+        help="caché de manifiestos y paquetes oficiales",
+    )
+    cms.add_argument("--locale", help="locale del manifiesto (por defecto el de la instalación)")
+    cms.add_argument("--offline", action="store_true", help="usar solo manifiestos en caché")
+    cms.add_argument(
+        "--restore", action="store_true", help="restaurar archivos core modificados/faltantes"
+    )
+    cms.add_argument("--package", type=Path, help="paquete oficial local (tar.gz/zip) para restaurar")
+    cms.add_argument("--vault", type=Path, default=DEFAULT_VAULT, help="raíz del Vault")
+    cms.add_argument("--json", action="store_true")
     return parser
 
 
@@ -98,6 +116,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_restore(args)
     if args.command == "vault":
         return _run_vault_list(args)
+    if args.command == "cms":
+        return _run_cms(args)
     if args.command != "scan":
         parser.print_help()
         return 2
@@ -391,6 +411,71 @@ def _run_vault_list(args: argparse.Namespace) -> int:
         for row in rows:
             print(f"{row['incident_id']}  {row['site']}  {row['action']}  {row['path']}")
     return 0
+
+
+def _run_cms(args: argparse.Namespace) -> int:
+    try:
+        report = verify_wordpress(
+            args.path,
+            cache_dir=args.cache_dir,
+            locale=args.locale,
+            offline=args.offline,
+        )
+    except WordpressError as exc:
+        print(f"a360: {exc}", file=sys.stderr)
+        return 2
+
+    payload: dict[str, object] = {"verify": report.to_dict()}
+    exit_code = 2 if report.error else (1 if report.issues else 0)
+
+    if args.restore and not report.error:
+        site = SitePathResolver().resolve(args.path).site
+        try:
+            result = restore_wordpress(
+                report,
+                report.modified + report.missing,
+                cache_dir=args.cache_dir,
+                vault=Vault(args.vault),
+                package_path=args.package,
+                site=site,
+                dry_run=False,
+            )
+        except (WordpressError, OSError) as exc:
+            print(f"a360: {exc}", file=sys.stderr)
+            return 2
+        payload["restore"] = result
+        if result["restored"]:
+            exit_code = max(exit_code, 1)
+
+    if args.json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return exit_code
+
+    installation = report.installation
+    print(f"WordPress {installation.version} ({installation.locale}) en {installation.root}")
+    print(f"  manifiesto: {report.manifest_source}")
+    if report.error:
+        print(f"  error: {report.error}")
+    print(
+        f"  modificados: {len(report.modified)}  faltantes: {len(report.missing)}"
+        f"  extraños: {len(report.extra)}"
+    )
+    for label, items in (
+        ("modificado", report.modified),
+        ("faltante", report.missing),
+        ("extraño", report.extra),
+    ):
+        for item in items[:20]:
+            print(f"    - [{label}] {item.path}")
+        if len(items) > 20:
+            print(f"    ... y {len(items) - 20} más")
+    if "restore" in payload:
+        result = payload["restore"]
+        assert isinstance(result, dict)
+        print(f"  restaurados: {len(result['restored'])}  omitidos: {len(result['skipped'])}")
+        for path in result["restored"]:
+            print(f"    + {path}")
+    return exit_code
 
 
 if __name__ == "__main__":  # pragma: no cover
