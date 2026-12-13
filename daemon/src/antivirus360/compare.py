@@ -153,7 +153,13 @@ def render_report(report: dict[str, Any]) -> str:
         "fp_rate": "tasa FP",
     }
     for key, label in labels.items():
-        lines.append(f"{label:<24} {str(ours[key]):>14} {str(clam[key]):>14}")
+        if key in {"recall", "precision", "fp_rate"}:
+            ours_value = f"{ours[key]:.1%}"
+            clam_value = f"{clam[key]:.1%}"
+        else:
+            ours_value = str(ours[key])
+            clam_value = str(clam[key])
+        lines.append(f"{label:<24} {ours_value:>14} {clam_value:>14}")
     lines.append("")
     lines.append("Recall    = de todo lo infectado, cuánto detecta (sube si no se le escapa nada).")
     lines.append("Precision = de lo que marca, cuánto es realmente malicioso (baja con falsos positivos).")

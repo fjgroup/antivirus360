@@ -42,6 +42,7 @@ def test_compare_metrics_and_render(tmp_path: Path, monkeypatch) -> None:
     assert "solo nuestro" in text
     assert "solo ClamAV" in text
     assert "Recall" in text
+    assert "50.0%" in text  # métricas en porcentaje
     assert "Paridad: SÍ" in text
 
 
