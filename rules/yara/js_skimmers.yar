@@ -1,0 +1,60 @@
+/*
+ * Antivirus360 - JavaScript skimmers / injected scripts
+ */
+
+rule A360_JS_Packer_Eval
+{
+    meta:
+        description = "Dean Edwards style packed JavaScript"
+        severity = "high"
+        remediation = "review"
+        family = "js_packer"
+    strings:
+        $a = "eval(function(p,a,c,k,e,"
+        $b = "eval(function(p, a, c, k, e,"
+    condition:
+        any of them
+}
+
+rule A360_JS_Atob_Eval
+{
+    meta:
+        description = "eval of a base64 string"
+        severity = "critical"
+        remediation = "review"
+        family = "js_skimmer"
+    strings:
+        $a = /eval\s*\(\s*(window\.)?atob\s*\(/ nocase
+        $b = /eval\s*\(\s*unescape\s*\(/ nocase
+    condition:
+        any of them
+}
+
+rule A360_JS_Long_FromCharCode
+{
+    meta:
+        description = "Long String.fromCharCode payload"
+        severity = "high"
+        remediation = "review"
+        family = "js_obfuscation"
+    strings:
+        $a = /String\.fromCharCode\s*\(\s*[0-9x, ]{60,}/
+    condition:
+        $a
+}
+
+rule A360_JS_Crypto_Skimmer
+{
+    meta:
+        description = "Card skimmer indicators"
+        severity = "critical"
+        remediation = "review"
+        family = "magecart"
+    strings:
+        $a = "card_number" nocase
+        $b = "cc_number" nocase
+        $c = "cvc" nocase
+        $exfil = /new\s+Image\s*\(\s*\)\.src\s*=/ nocase
+    condition:
+        $exfil and any of ($a, $b, $c)
+}

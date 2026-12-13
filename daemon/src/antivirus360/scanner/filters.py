@@ -1,0 +1,86 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+PHP_EXTENSIONS = {
+    ".php",
+    ".phtml",
+    ".php3",
+    ".php4",
+    ".php5",
+    ".php7",
+    ".php8",
+    ".inc",
+    ".module",
+    ".theme",
+    ".install",
+    ".tpl",
+}
+
+TEXT_EXTENSIONS = {".js", ".html", ".htm", ".shtml", ".xhtml", ".xml", ".css"}
+SPECIAL_NAMES = {".htaccess", ".user.ini"}
+
+WEB_EXTENSIONS = PHP_EXTENSIONS | TEXT_EXTENSIONS
+
+
+@dataclass(frozen=True)
+class FilterDecision:
+    scan: bool
+    kind: str
+    reason: str = ""
+
+
+class FileFilter:
+    """Cheap pre-filter: size, extension, magic bytes and binary detection."""
+
+    def __init__(self, max_file_size: int = 10 * 1024 * 1024) -> None:
+        self.max_file_size = max_file_size
+
+    def decide(self, path: Path) -> FilterDecision:
+        try:
+            stat = path.stat()
+        except OSError as exc:
+            return FilterDecision(False, "other", f"unreadable: {exc}")
+        if not path.is_file():
+            return FilterDecision(False, "other", "not a regular file")
+        if stat.st_size == 0:
+            return FilterDecision(False, "other", "empty file")
+        if stat.st_size > self.max_file_size:
+            return FilterDecision(False, "other", f"too large ({stat.st_size} bytes)")
+
+        suffix = path.suffix.lower()
+        name = path.name.lower()
+        if name in SPECIAL_NAMES:
+            return FilterDecision(True, "htaccess" if name == ".htaccess" else "userini")
+
+        try:
+            with path.open("rb") as handle:
+                head = handle.read(4096)
+        except OSError as exc:
+            return FilterDecision(False, "other", f"unreadable: {exc}")
+
+        if suffix in PHP_EXTENSIONS:
+            return FilterDecision(True, "php")
+        if suffix == ".js":
+            return FilterDecision(True, "js")
+        if suffix in {".html", ".htm", ".shtml", ".xhtml"}:
+            return FilterDecision(True, "html")
+        if suffix == ".xml":
+            return FilterDecision(True, "xml")
+
+        if b"<?php" in head.lower() or b"<?=" in head:
+            return FilterDecision(True, "php_disguised", "PHP code in a non-PHP file")
+
+        if suffix in TEXT_EXTENSIONS:
+            if _is_binary(head):
+                return FilterDecision(False, "other", "binary content")
+            return FilterDecision(True, "text")
+
+        if _is_binary(head):
+            return FilterDecision(False, "other", "binary content")
+        return FilterDecision(False, "other", "unsupported extension")
+
+
+def _is_binary(head: bytes) -> bool:
+    return b"\x00" in head

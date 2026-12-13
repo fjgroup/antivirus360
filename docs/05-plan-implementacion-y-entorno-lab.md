@@ -82,6 +82,10 @@ flowchart LR
 - Construir el corpus de pruebas de malware sintético/real para tests automatizados.
 
 ### Fase 1 — Motor de Detección y Limpieza Quirúrgica PHP (Semanas 2–3)
+
+> **Estado (13-dic-2026): implementada en el repositorio y verificada localmente.**
+> Entregado: CLI `a360` (solo lectura), filtros por tamaño/extensión/magic bytes, heurísticas PHP/JS/HTML/`.htaccess`, motor YARA opcional, worker PHP persistente con `nikic/php-parser` (de-ofuscación estática, detección AST, plan de extirpación por rangos de bytes y `php -l` del resultado) y 32 pruebas `pytest`. Pendiente: ejecutar la suite y un escaneo real en `192.168.1.101`.
+
 - Implementar la estructura base en Python (`/opt/antivirus360`) con escáner CLI (`a360 scan <ruta>`):
   - Mapeo de rutas ApisCP (`shadow` ↔ `fst`).
   - Motor YARA + cálculo de entropía/heurística.

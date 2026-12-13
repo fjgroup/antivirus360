@@ -1,0 +1,15 @@
+{
+    "name": "antivirus360/php-ast-worker",
+    "description": "Static PHP AST analysis and surgical removal planning for Antivirus360",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.1",
+        "nikic/php-parser": "^5.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Antivirus360\\AstWorker\\": "src/"
+        }
+    }
+}

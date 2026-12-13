@@ -1,0 +1,72 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from antivirus360.config import ScannerConfig
+from antivirus360.models import Remediation
+from antivirus360.scanner import Scanner
+from antivirus360.scanner.yara_engine import YARA_AVAILABLE
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+PHP_WORKER = REPO_ROOT / "php-ast-worker" / "bin" / "worker.php"
+PHP_READY = shutil.which("php") is not None and (REPO_ROOT / "php-ast-worker" / "vendor" / "autoload.php").is_file()
+
+
+def _tree_state(root: Path) -> dict[str, tuple[int, int, str]]:
+    state: dict[str, tuple[int, int, str]] = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_file():
+            stat = path.stat()
+            state[str(path)] = (
+                stat.st_size,
+                stat.st_mtime_ns,
+                hashlib.sha256(path.read_bytes()).hexdigest(),
+            )
+    return state
+
+
+def test_scan_is_read_only_and_classifies_fixtures(fixtures_dir: Path) -> None:
+    before = _tree_state(fixtures_dir)
+    with Scanner(ScannerConfig(enable_yara=False, enable_php_ast=False)) as scanner:
+        report = scanner.scan(fixtures_dir)
+    after = _tree_state(fixtures_dir)
+
+    assert before == after, "el escaneo modificó archivos del árbol"
+    assert report.files_scanned >= 9
+    assert report.findings_count > 0
+    by_name = {Path(result.path).name: result for result in report.results}
+    assert by_name["webshell.php"].findings
+    assert by_name["webshell.php"].recommended_action in {Remediation.SURGICAL, Remediation.QUARANTINE}
+    assert not by_name["clean_theme.php"].findings
+    assert not by_name["clean.js"].findings
+    json.dumps(report.to_dict())
+
+
+@pytest.mark.skipif(not YARA_AVAILABLE, reason="yara-python no instalado")
+def test_scan_with_yara(fixtures_dir: Path) -> None:
+    with Scanner(ScannerConfig(enable_php_ast=False)) as scanner:
+        report = scanner.scan(fixtures_dir)
+        assert scanner.yara is not None and scanner.yara.enabled
+
+    rules = {finding.rule_id for result in report.results for finding in result.findings}
+    assert any(rule.startswith("YARA:") for rule in rules)
+
+
+@pytest.mark.skipif(not PHP_READY, reason="PHP o nikic/php-parser no disponible")
+def test_scan_with_php_worker(fixtures_dir: Path) -> None:
+    with Scanner(ScannerConfig(enable_yara=False, php_worker=PHP_WORKER)) as scanner:
+        report = scanner.scan(fixtures_dir)
+
+    by_name = {Path(result.path).name: result for result in report.results}
+    functions = by_name["infected_functions.php"]
+    assert any(finding.source == "ast" for finding in functions.findings)
+    assert functions.recommended_action in {Remediation.SURGICAL, Remediation.QUARANTINE}
+    removal = (functions.ast or {}).get("removal")
+    assert isinstance(removal, dict)
+    assert removal["ranges"]
+    assert removal["lint_ok"] is True

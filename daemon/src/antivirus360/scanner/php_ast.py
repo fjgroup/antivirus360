@@ -1,0 +1,179 @@
+from __future__ import annotations
+
+import base64
+import json
+import queue
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import uuid
+from pathlib import Path
+from typing import Any
+
+
+class PhpWorkerError(RuntimeError):
+    pass
+
+
+class PhpAstWorker:
+    """Persistent JSON-lines client for php-ast-worker/bin/worker.php."""
+
+    def __init__(
+        self,
+        worker_path: str | Path,
+        php_binary: str = "php",
+        timeout: float = 30.0,
+        memory_limit: str = "256M",
+    ) -> None:
+        self.worker_path = Path(worker_path)
+        self.php_binary = php_binary
+        self.timeout = timeout
+        self.memory_limit = memory_limit
+        self._process: subprocess.Popen[str] | None = None
+        self._stderr: tempfile.TemporaryFile[str] | None = None
+        self._lock = threading.Lock()
+
+    # -- lifecycle ---------------------------------------------------------
+    def start(self) -> None:
+        if self._process is not None and self._process.poll() is None:
+            return
+        if not self.worker_path.is_file():
+            raise PhpWorkerError(f"no existe el worker PHP: {self.worker_path}")
+        self._stderr = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
+        command = [
+            _resolve_php_binary(self.php_binary),
+            "-d",
+            f"memory_limit={self.memory_limit}",
+            "-d",
+            "display_errors=stderr",
+            "-d",
+            "log_errors=0",
+            str(self.worker_path),
+        ]
+        try:
+            self._process = subprocess.Popen(
+                command,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=self._stderr,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+            )
+        except OSError as exc:
+            raise PhpWorkerError(f"no se pudo iniciar PHP: {exc}") from exc
+
+    def close(self) -> None:
+        process = self._process
+        if process is not None and process.poll() is None:
+            try:
+                if process.stdin:
+                    process.stdin.write(json.dumps({"id": "shutdown", "cmd": "shutdown"}) + "\n")
+                    process.stdin.flush()
+                    process.wait(timeout=2)
+            except Exception:
+                process.terminate()
+        self._process = None
+        if self._stderr is not None:
+            self._stderr.close()
+            self._stderr = None
+
+    def kill(self) -> None:
+        process = self._process
+        if process is not None and process.poll() is None:
+            process.kill()
+        self._process = None
+
+    def __enter__(self) -> "PhpAstWorker":
+        self.start()
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
+    # -- protocol ----------------------------------------------------------
+    def request(self, payload: dict[str, Any], timeout: float | None = None) -> dict[str, Any]:
+        with self._lock:
+            self.start()
+            process = self._process
+            assert process is not None and process.stdin is not None
+            try:
+                process.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
+                process.stdin.flush()
+            except OSError as exc:
+                raise PhpWorkerError(f"worker PHP no disponible: {exc}") from exc
+
+            line = self._readline(timeout if timeout is not None else self.timeout)
+            if not line:
+                raise PhpWorkerError(f"el worker PHP terminó inesperadamente. stderr: {self._read_stderr()}")
+            try:
+                response = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise PhpWorkerError(f"respuesta inválida del worker PHP: {line[:200]!r}") from exc
+            if not response.get("ok"):
+                raise PhpWorkerError(str(response.get("error", "error desconocido del worker PHP")))
+            return dict(response.get("data") or {})
+
+    def analyze(self, content: bytes, path: str = "", timeout: float | None = None) -> dict[str, Any]:
+        return self.request(
+            {
+                "id": uuid.uuid4().hex,
+                "cmd": "analyze",
+                "path": path,
+                "content_b64": base64.b64encode(content).decode("ascii"),
+            },
+            timeout=timeout,
+        )
+
+    def ping(self) -> dict[str, Any]:
+        return self.request({"id": "ping", "cmd": "ping"}, timeout=5)
+
+    # -- internals ---------------------------------------------------------
+    def _readline(self, timeout: float) -> str:
+        process = self._process
+        assert process is not None and process.stdout is not None
+        lines: queue.Queue[str] = queue.Queue()
+
+        def read() -> None:
+            try:
+                lines.put(process.stdout.readline())  # type: ignore[union-attr]
+            except Exception:
+                lines.put("")
+
+        threading.Thread(target=read, daemon=True).start()
+        try:
+            return lines.get(timeout=timeout)
+        except queue.Empty:
+            self.kill()
+            raise PhpWorkerError(f"timeout de {timeout:.1f}s esperando al worker PHP") from None
+
+    def _read_stderr(self) -> str:
+        if self._stderr is None:
+            return ""
+        try:
+            self._stderr.seek(0)
+            return self._stderr.read()[-2000:].strip()
+        except Exception:
+            return ""
+
+
+def _resolve_php_binary(binary: str) -> str:
+    """On Windows ``php`` is often a .bat wrapper, which CreateProcess cannot run."""
+    found = shutil.which(binary)
+    if not found:
+        return binary
+    path = Path(found)
+    if path.suffix.lower() in {".bat", ".cmd"}:
+        try:
+            wrapper = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            wrapper = ""
+        match = re.search(r'["\']([^"\']+php\.exe)["\']', wrapper, re.IGNORECASE)
+        if match and Path(match.group(1)).is_file():
+            return match.group(1)
+        for candidate in path.parent.rglob("php.exe"):
+            return str(candidate)
+    return found

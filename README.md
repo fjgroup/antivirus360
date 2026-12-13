@@ -6,7 +6,21 @@ El pilar del proyecto es extirpar únicamente el código malicioso de archivos l
 
 ## Estado
 
-Fase 0/1 en desarrollo: arquitectura documentada y esqueleto del motor de escaneo en modo **solo lectura** (escanea, reporta y planifica la limpieza; no escribe archivos).
+Fase 1 implementada y verificada localmente (Windows, PHP 8.4, Python 3.10/3.13): CLI `a360` en modo **solo lectura** (escanea, reporta y planifica la limpieza; no escribe archivos), worker AST en PHP, reglas YARA y 32 pruebas automatizadas. Pendiente: validación en el laboratorio ApisCP (`192.168.1.101`).
+
+## Inicio rápido (desarrollo)
+
+```bash
+python -m venv .venv
+.venv/Scripts/pip install -e daemon[dev] yara-python   # Windows
+.venv/bin/pip install -e daemon[dev] yara-python       # Linux
+
+cd php-ast-worker && composer install && cd ..
+
+# Escaneo de prueba (solo lectura, sin modificar nada)
+.venv/Scripts/python -m antivirus360 scan daemon/tests/fixtures \
+  --php-worker php-ast-worker/bin/worker.php
+```
 
 ## Estructura del repositorio
 
