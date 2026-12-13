@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Compara Antivirus360 con ClamAV sobre un corpus etiquetado (infected/ + clean/).
+# Uso: a360-compare [corpus] [opciones extra de 'a360 compare']
+set -euo pipefail
+
+if [ -z "${A360_ROOT:-}" ]; then
+  if [ -d /opt/antivirus360/daemon ]; then
+    ROOT=/opt/antivirus360
+  elif [ -d /root/a360/daemon ]; then
+    ROOT=/root/a360
+  else
+    echo "a360-compare: no encuentro la instalación; define A360_ROOT" >&2
+    exit 2
+  fi
+else
+  ROOT=$A360_ROOT
+fi
+
+CORPUS=${1:-/var/lib/antivirus360/corpus}
+if [ "$#" -gt 0 ]; then
+  shift
+fi
+
+cd "$ROOT/daemon"
+# En desarrollo el paquete no está instalado en el venv; en producción sí.
+export PYTHONPATH="$ROOT/daemon/src${PYTHONPATH:+:$PYTHONPATH}"
+exec .venv/bin/python -m antivirus360 compare "$CORPUS" \
+  --clamscan "${CLAMSCAN:-clamdscan}" \
+  --php-worker "$ROOT/php-ast-worker/bin/worker.php" "$@"
