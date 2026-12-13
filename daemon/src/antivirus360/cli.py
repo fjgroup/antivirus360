@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -22,12 +23,14 @@ from .cms import (
     verify_wordpress,
 )
 from .config import ScannerConfig
+from .core import StateStore
 from .db import apply_findings, discover_databases, scan_database
 from .db.backend import PYMYSQL_AVAILABLE, PymysqlDatabase
 from .models import ScanReport, Severity
 from .paths import SitePathResolver
 from .scanner.engine import Scanner
 from .vault import DEFAULT_VAULT, Vault, VaultError, apply_removal
+from .watchdog import Monitor
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -114,6 +117,19 @@ def build_parser() -> argparse.ArgumentParser:
     db.add_argument("--apply", action="store_true", help="escribir la limpieza (con snapshot en el Vault)")
     db.add_argument("--vault", type=Path, default=DEFAULT_VAULT, help="raíz del Vault")
     db.add_argument("--json", action="store_true")
+
+    watch = sub.add_parser("watch", help="vigila cambios en tiempo real con fanotify (Linux)")
+    watch.add_argument("paths", nargs="+", help="rutas o montajes a vigilar")
+    watch.add_argument("--debounce", type=float, default=0.15, help="agrupación de eventos (segundos)")
+    watch.add_argument("--duration", type=float, default=None, help="detenerse tras N segundos")
+    watch.add_argument(
+        "--state-db",
+        type=Path,
+        default=Path("/var/lib/antivirus360/state.db"),
+        help="base SQLite de caché e incidentes",
+    )
+    watch.add_argument("--no-scan", action="store_true", help="solo registrar eventos, sin escanear")
+    _add_engine_options(watch)
     return parser
 
 
@@ -158,6 +174,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_manifest(args)
     if args.command == "db":
         return _run_db(args)
+    if args.command == "watch":
+        return _run_watch(args)
     if args.command != "scan":
         parser.print_help()
         return 2
@@ -567,6 +585,63 @@ def _run_manifest(args: argparse.Namespace) -> int:
         return 2
     save_manifest(args.output, manifest)
     print(f"{len(manifest)} archivos escritos en {args.output}")
+    return 0
+
+
+def _run_watch(args: argparse.Namespace) -> int:
+    if sys.platform != "linux":
+        print("a360: el watchdog fanotify solo está disponible en Linux", file=sys.stderr)
+        return 2
+    config = _config_from_args(args, require_paths=True)
+    store = StateStore(args.state_db)
+    scanner = None if args.no_scan else Scanner(config)
+    counts = {"clean": 0, "infected": 0, "cached": 0}
+
+    def callback(path: Path) -> None:
+        try:
+            data = path.read_bytes()
+            stat = path.stat()
+        except OSError:
+            return
+        digest = hashlib.sha256(data).hexdigest()
+        cached = store.get_cached(str(path), digest, __version__)
+        if cached:
+            counts["cached"] += 1
+            print(f"[cache] {path} ({cached['verdict']})", flush=True)
+            return
+        result = scanner.scan_file(path) if scanner else None
+        findings = result.findings if result else []
+        verdict = "infected" if findings else "clean"
+        counts[verdict] += 1
+        store.put_cache(
+            str(path), digest, stat.st_size, stat.st_mtime_ns, __version__, verdict, len(findings)
+        )
+        if findings and result:
+            site = SitePathResolver().resolve(path).site
+            store.record_incident(
+                path=str(path),
+                action=result.recommended_action.value,
+                severity=result.max_severity.value,
+                rule_ids=[finding.rule_id for finding in findings],
+                site=site,
+            )
+            print(f"[ALERTA] {path}: {len(findings)} hallazgo(s)", flush=True)
+            for finding in findings[:5]:
+                print(f"    - {finding.rule_id} línea {finding.line}: {finding.title}", flush=True)
+        else:
+            print(f"[ok] {path}", flush=True)
+
+    monitor = Monitor([Path(path) for path in args.paths], callback, debounce=args.debounce)
+    try:
+        monitor.run(duration=args.duration)
+    except OSError as exc:
+        print(f"a360: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        if scanner is not None:
+            scanner.close()
+        store.close()
+    print(f"eventos: {monitor.stats}  resultados: {counts}", flush=True)
     return 0
 
 

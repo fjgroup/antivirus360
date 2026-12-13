@@ -41,6 +41,14 @@ Se compila `snuffleupagus.so` contra las versiones de PHP instaladas en el servi
 ### 2.2. Endurecimiento de Directorios de Subidas
 Complementario a Snuffleupagus, generamos una directiva Apache segura (compatible con `htrebuild` de ApisCP) que prohíbe la ejecución directa de intérpretes PHP dentro de `wp-content/uploads`, `wp-content/cache`, `images/` (Joomla) y `storage/app/public`, mitigando el 80% de webshells subidos por formularios de contacto o editores WYSIWYG.
 
+### 2.3. Integración con la Fortificación de Web Apps (`webapp:fortify`)
+ApisCP permite fortificar cada web app (WordPress, Joomla, etc.) cambiando permisos para que el proceso PHP no pueda escribir en el docroot: `cpcmd -d dominio webapp:fortify dominio '' min|max|learn|reset|release`. Es una capa que encaja con el modelo preventivo, pero **no debe activarse en silencio**:
+
+- **Detección y recomendación:** el daemon consulta el estado de fortificación por sitio/web app y lo muestra en el panel ("sitio sin fortificar") con acción de 1 clic y registro de auditoría. La activación automática se reserva a una política explícita del administrador.
+- **Integración con la limpieza:** antes de escribir un archivo fortificado, el motor hace `release`, limpia y vuelve a aplicar el perfil original (`min`/`max`), registrando ambos pasos en el incidente del Vault. Sin esto, la limpieza puede fallar o dejar permisos inconsistentes.
+- **Modos:** usar `learn` durante un periodo antes de `min`/`max` para descubrir patrones legítimos de escritura (actualizaciones, subidas) y evitar romper plugins.
+- **Límites:** fortify no protege contra inyecciones en base de datos ni contra escrituras hechas por el propio propietario de la cuenta; es una capa más, no un sustituto del escaneo.
+
 ---
 
 ## 3. WAF y Virtual Patching (ModSecurity)

@@ -1,0 +1,95 @@
+"""Event filtering, debounce and dispatch for the real-time watchdog."""
+
+from __future__ import annotations
+
+import threading
+import time
+from pathlib import Path
+from typing import Callable, Protocol
+
+from .debounce import DebounceQueue
+from .fanotify import FanotifySource
+
+INTERESTING_SUFFIXES = {".php", ".phtml", ".inc", ".js", ".html", ".htm"}
+INTERESTING_NAMES = {".htaccess", ".user.ini"}
+
+
+def default_predicate(path: Path) -> bool:
+    return path.suffix.lower() in INTERESTING_SUFFIXES or path.name in INTERESTING_NAMES
+
+
+class EventSource(Protocol):
+    def read(self, timeout: float) -> list[str]: ...
+
+    def close(self) -> None: ...
+
+
+class Monitor:
+    def __init__(
+        self,
+        roots: list[str | Path],
+        callback: Callable[[Path], None],
+        *,
+        debounce: float = 0.15,
+        predicate: Callable[[Path], bool] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.roots = [Path(root).resolve() for root in roots]
+        self.callback = callback
+        self.queue = DebounceQueue(debounce)
+        self.predicate = predicate or default_predicate
+        self.clock = clock
+        self.stats = {"events": 0, "queued": 0, "dispatched": 0, "ignored": 0}
+
+    def matches(self, path: str | Path) -> bool:
+        try:
+            candidate = Path(path).resolve()
+        except OSError:
+            return False
+        if not any(candidate == root or root in candidate.parents for root in self.roots):
+            return False
+        return self.predicate(candidate)
+
+    def handle(self, path: str | Path, now: float | None = None) -> list[Path]:
+        moment = self.clock() if now is None else now
+        if not self.matches(path):
+            self.stats["ignored"] += 1
+            return []
+        self.stats["events"] += 1
+        self.queue.add(str(Path(path).resolve()), moment)
+        self.stats["queued"] += 1
+        return self.process_ready(moment)
+
+    def process_ready(self, now: float | None = None) -> list[Path]:
+        moment = self.clock() if now is None else now
+        ready = [Path(path) for path in self.queue.pop_ready(moment)]
+        self.stats["dispatched"] += len(ready)
+        return ready
+
+    def run(
+        self,
+        source: EventSource | None = None,
+        *,
+        duration: float | None = None,
+        stop: threading.Event | None = None,
+    ) -> None:
+        own_source = source is None
+        event_source: EventSource = source or FanotifySource(self.roots)
+        deadline = None if duration is None else self.clock() + duration
+        try:
+            while True:
+                now = self.clock()
+                if deadline is not None and now >= deadline:
+                    break
+                if stop is not None and stop.is_set():
+                    break
+                for path in self.process_ready(now):
+                    self.callback(path)
+                timeout = self.queue.next_timeout(now, default=0.5)
+                if deadline is not None:
+                    timeout = min(timeout, max(0.0, deadline - now))
+                for path in event_source.read(timeout):
+                    self.handle(path)
+        finally:
+            if own_source:
+                event_source.close()

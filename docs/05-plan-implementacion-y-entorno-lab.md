@@ -105,6 +105,9 @@ flowchart LR
 - Desarrollar el escáner/limpiador de MariaDB/MySQL con soporte seguro para datos PHP serializados (`phpserialize`) en `wp_options` y `wp_posts`.
 
 ### Fase 3 — Demonio `antivirus360d` y Watchdog en Tiempo Real (Semana 6)
+
+> **Estado (13-dic-2026): paso 1 validado en el laboratorio.**
+> Entregado: caché de hashes e incidentes en SQLite WAL, cola de debounce, binding `fanotify` (`FAN_CLOSE_WRITE` sobre el montaje), filtro por raíz/extensión y comando `a360 watch` (`--no-scan`, `--duration`, `--state-db`). Validado en `192.168.1.101` detectando en tiempo real un archivo escrito en `/home/virtual/site4/shadow/...` (84 tests). Pendiente: demonio con API Unix Socket y despliegue `systemd`.
 - Convertir el CLI en un servicio `systemd` persistente con API FastAPI sobre Unix Socket (`/run/antivirus360/daemon.sock`) y base de datos SQLite WAL.
 - Implementar `antivirus360-watchdog` usando `fanotify` (`FAN_CLOSE_WRITE`) sobre `/home/virtual/site*/shadow/` con caché SHA-256 y cola con *debouncing*.
 - Medir impacto en CPU/RAM/I/O en `192.168.1.101` durante una instalación masiva de plugins WordPress.

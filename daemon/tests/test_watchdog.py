@@ -1,0 +1,106 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from antivirus360.core import StateStore
+from antivirus360.watchdog import DebounceQueue, Monitor, parse_events
+from antivirus360.watchdog.fanotify import EVENT_HEADER, FAN_CLOSE_WRITE, FAN_Q_OVERFLOW
+
+
+def test_state_cache_and_incidents(tmp_path: Path) -> None:
+    store = StateStore(tmp_path / "state.db")
+    try:
+        assert store.get_cached("/x.php", "abc", "1.0") is None
+        store.put_cache("/x.php", "abc", 10, 1, "1.0", "clean", 0)
+        assert store.get_cached("/x.php", "abc", "1.0") == {"verdict": "clean", "findings": 0}
+        assert store.get_cached("/x.php", "abc", "2.0") is None
+        first = store.record_incident(
+            path="/x.php", action="surgical", severity="high", rule_ids=["R1"], site="site1"
+        )
+        second = store.record_incident(
+            path="/y.php", action="review", severity="medium", rule_ids=["R2"], site="site1"
+        )
+        incidents = store.list_incidents(site="site1")
+        assert [item["id"] for item in incidents] == [second, first]
+        assert incidents[0]["rule_ids"] == ["R2"]
+    finally:
+        store.close()
+
+
+def test_debounce_sliding_window() -> None:
+    queue = DebounceQueue(0.15)
+    queue.add("a", 0.0)
+    queue.add("b", 0.05)
+    assert queue.pop_ready(0.1) == []
+    queue.add("a", 0.1)  # ventana deslizante: vence en 0.25
+    assert queue.pop_ready(0.2) == ["b"]
+    assert queue.pop_ready(0.25) == ["a"]
+    assert len(queue) == 0
+
+
+def test_parse_events() -> None:
+    def event(mask: int, fd: int, pid: int) -> bytes:
+        return EVENT_HEADER.pack(EVENT_HEADER.size, 3, 0, EVENT_HEADER.size, mask, fd, pid)
+
+    data = event(FAN_CLOSE_WRITE, 7, 123) + event(FAN_Q_OVERFLOW, -1, 0)
+
+    assert parse_events(data) == [(FAN_CLOSE_WRITE, 7, 123), (FAN_Q_OVERFLOW, -1, 0)]
+    assert parse_events(b"\x01\x02") == []
+
+
+class FakeSource:
+    def __init__(self, batches: list[list[str]]) -> None:
+        self.batches = batches
+        self.closed = False
+
+    def read(self, timeout: float) -> list[str]:
+        return self.batches.pop(0) if self.batches else []
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_monitor_filters_roots_and_extensions(tmp_path: Path) -> None:
+    webroot = tmp_path / "site1" / "shadow" / "var" / "www" / "html"
+    webroot.mkdir(parents=True)
+    inside = webroot / "index.php"
+    inside.write_text("<?php", encoding="utf-8")
+    text = webroot / "readme.txt"
+    text.write_text("x", encoding="utf-8")
+    outside = tmp_path / "other.php"
+    outside.write_text("<?php", encoding="utf-8")
+    seen: list[Path] = []
+    monitor = Monitor([tmp_path / "site1"], seen.append, debounce=0.1, clock=lambda: 0.0)
+
+    monitor.handle(inside, now=0.0)
+    monitor.handle(text, now=0.0)
+    monitor.handle(outside, now=0.0)
+
+    assert monitor.stats["events"] == 1
+    assert monitor.stats["ignored"] == 2
+    assert monitor.process_ready(0.05) == []
+    assert monitor.process_ready(0.1) == [inside.resolve()]
+
+
+def test_monitor_run_dispatches_debounced(tmp_path: Path) -> None:
+    root = tmp_path / "web"
+    root.mkdir()
+    target = root / "a.php"
+    target.write_text("<?php", encoding="utf-8")
+
+    class AutoClock:
+        def __init__(self) -> None:
+            self.value = 0.0
+
+        def __call__(self) -> float:
+            self.value += 0.1
+            return self.value
+
+    source = FakeSource([[str(target)], []])
+    seen: list[Path] = []
+    monitor = Monitor([root], seen.append, debounce=0.1, clock=AutoClock())
+
+    monitor.run(source, duration=1.0)
+
+    assert seen == [target.resolve()]
+    assert source.closed is False  # fuente inyectada: la cierra quien la creó
