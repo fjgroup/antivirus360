@@ -144,6 +144,14 @@ def build_parser() -> argparse.ArgumentParser:
     daemon_run.add_argument(
         "--state-db", type=Path, default=Path("/var/lib/antivirus360/state.db")
     )
+    daemon_run.add_argument(
+        "--watch",
+        action="append",
+        default=None,
+        metavar="RUTA",
+        help="vigilar en tiempo real (repetible)",
+    )
+    daemon_run.add_argument("--watch-debounce", type=float, default=0.15)
     _add_engine_options(daemon_run)
     daemon_status = daemon_sub.add_parser("status", help="consulta el demonio en ejecución")
     daemon_status.add_argument(
@@ -630,6 +638,8 @@ def _run_daemon(args: argparse.Namespace) -> int:
         state_db=args.state_db,
         socket_mode=socket_mode,
         socket_group=args.socket_group,
+        watch_paths=tuple(Path(path) for path in (args.watch or [])),
+        watch_debounce=args.watch_debounce,
     )
     try:
         run_daemon(daemon_config, scanner)

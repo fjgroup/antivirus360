@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import signal
 import socket
 import stat
 import struct
+import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,7 +19,9 @@ from typing import Any
 
 from .. import __version__
 from ..core import StateStore
+from ..paths import SitePathResolver
 from ..scanner import Scanner
+from ..watchdog import Monitor
 
 MAX_REQUEST = 1024 * 1024
 PRIVILEGED_COMMANDS = {"scan", "shutdown"}
@@ -28,6 +33,8 @@ class DaemonConfig:
     state_db: Path = Path("/var/lib/antivirus360/state.db")
     socket_mode: int = 0o660
     socket_group: str | None = "apnscp"
+    watch_paths: tuple[Path, ...] = ()
+    watch_debounce: float = 0.15
 
 
 class Daemon:
@@ -37,6 +44,12 @@ class Daemon:
         self.state = StateStore(config.state_db)
         self.started_at = time.time()
         self._stop: asyncio.Event | None = None
+        self._watch_stop = threading.Event()
+        self._watch_thread: threading.Thread | None = None
+        self._monitor: Monitor | None = None
+        self._watchdog_error: str | None = None
+        self._watch_counts = {"clean": 0, "infected": 0, "cached": 0}
+        self._watch_lock = threading.Lock()
 
     # -- protocol ----------------------------------------------------------
     def dispatch(self, request: dict[str, Any], peer_uid: int) -> dict[str, Any]:
@@ -52,6 +65,8 @@ class Daemon:
                     "socket": str(self.config.socket_path),
                     "incidents": len(self.state.list_incidents(limit=1000)),
                     "capabilities": self.scanner.capabilities(),
+                    "watchdog": self.watchdog_status(),
+                    "memory_rss_kb": _rss_kb(),
                 },
             }
         if command in PRIVILEGED_COMMANDS and peer_uid != 0:
@@ -73,6 +88,83 @@ class Daemon:
         if command == "shutdown":
             return {"ok": True, "data": {"shutdown": True}}
         return {"ok": False, "error": f"comando desconocido: {command}"}
+
+    def watchdog_status(self) -> dict[str, Any]:
+        running = bool(self._watch_thread and self._watch_thread.is_alive())
+        return {
+            "running": running,
+            "paths": [str(path) for path in self.config.watch_paths],
+            "error": self._watchdog_error,
+            "stats": dict(self._monitor.stats) if self._monitor else None,
+            "results": dict(self._watch_counts),
+        }
+
+    def _start_watchdog(self) -> None:
+        if not self.config.watch_paths:
+            return
+        if sys.platform != "linux":
+            self._watchdog_error = "fanotify solo está disponible en Linux"
+            return
+        try:
+            self._monitor = Monitor(
+                list(self.config.watch_paths),
+                self._on_watch_event,
+                debounce=self.config.watch_debounce,
+            )
+        except OSError as exc:
+            self._watchdog_error = str(exc)
+            return
+        self._watch_thread = threading.Thread(
+            target=self._watchdog_loop, name="a360-watchdog", daemon=True
+        )
+        self._watch_thread.start()
+
+    def _watchdog_loop(self) -> None:
+        assert self._monitor is not None
+        try:
+            self._monitor.run(stop=self._watch_stop)
+        except OSError as exc:
+            self._watchdog_error = str(exc)
+
+    def _stop_watchdog(self) -> None:
+        self._watch_stop.set()
+        if self._watch_thread is not None:
+            self._watch_thread.join(timeout=3)
+
+    def _on_watch_event(self, path: Path) -> None:
+        try:
+            data = path.read_bytes()
+            stat_result = path.stat()
+        except OSError:
+            return
+        digest = hashlib.sha256(data).hexdigest()
+        if self.state.get_cached(str(path), digest, __version__) is not None:
+            with self._watch_lock:
+                self._watch_counts["cached"] += 1
+            return
+        result = self.scanner.scan_file(path)
+        findings = result.findings
+        verdict = "infected" if findings else "clean"
+        self.state.put_cache(
+            str(path),
+            digest,
+            stat_result.st_size,
+            stat_result.st_mtime_ns,
+            __version__,
+            verdict,
+            len(findings),
+        )
+        with self._watch_lock:
+            self._watch_counts[verdict] += 1
+        if findings:
+            site = SitePathResolver().resolve(path).site
+            self.state.record_incident(
+                path=str(path),
+                action=result.recommended_action.value,
+                severity=result.max_severity.value,
+                rule_ids=[finding.rule_id for finding in findings],
+                site=site,
+            )
 
     # -- server ------------------------------------------------------------
     async def serve(self) -> None:
@@ -103,10 +195,12 @@ class Daemon:
                 os.chown(sock, 0, gid)
             except (KeyError, OSError):
                 pass
+        self._start_watchdog()
         try:
             async with server:
                 await self._stop.wait()
         finally:
+            self._stop_watchdog()
             self.state.close()
             try:
                 sock.unlink()
@@ -157,6 +251,17 @@ def run_daemon(config: DaemonConfig, scanner: Scanner) -> None:
 async def _send(writer: asyncio.StreamWriter, response: dict[str, Any]) -> None:
     writer.write(json.dumps(response, ensure_ascii=False).encode("utf-8") + b"\n")
     await writer.drain()
+
+
+def _rss_kb() -> int | None:
+    try:
+        with open("/proc/self/status", encoding="ascii", errors="ignore") as handle:
+            for line in handle:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1])
+    except OSError:
+        return None
+    return None
 
 
 def _peer_uid(writer: asyncio.StreamWriter) -> int:

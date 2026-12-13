@@ -20,6 +20,8 @@ def test_ping_and_status(tmp_path: Path) -> None:
         status = daemon.dispatch({"cmd": "status"}, peer_uid=1000)
         assert status["ok"]
         assert "capabilities" in status["data"]
+        assert "watchdog" in status["data"]
+        assert "memory_rss_kb" in status["data"]
         assert status["data"]["version"]
     finally:
         daemon.state.close()
