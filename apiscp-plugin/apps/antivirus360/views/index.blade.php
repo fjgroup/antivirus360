@@ -171,7 +171,7 @@
                             $incidentLearned = $incidentHash !== '' && in_array($incidentHash, $learnedHashes, true);
                         @endphp
                         <tr>
-                            <td class="text-nowrap">{{ date('Y-m-d H:i', (int) ($incident['created_at'] ?? 0)) }}</td>
+                            <td class="text-nowrap">{{ date('d/m/Y \h\o\r\a: H:i', (int) ($incident['created_at'] ?? 0)) }}</td>
                             @if ($isAdmin)
                                 <td class="text-nowrap">{{ $incident['site'] ?: '-' }}</td>
                                 <td>
@@ -282,7 +282,10 @@
                             $restored = !empty($entry['restored_at']);
                         @endphp
                         <tr>
-                            <td class="text-nowrap">{{ $entry['created_at'] ?? '' }}</td>
+                            <td class="text-nowrap">
+                                @php $vaultTs = strtotime((string) ($entry['created_at'] ?? '')); @endphp
+                                {{ $vaultTs !== false ? date('d/m/Y \h\o\r\a: H:i', $vaultTs) : ($entry['created_at'] ?? '') }}
+                            </td>
                             @if ($isAdmin)
                                 <td class="text-nowrap">{{ $entry['site'] ?: '-' }}</td>
                             @endif
@@ -341,7 +344,7 @@
                     @foreach ($whitelist as $entry)
                         @php $entryRules = (array) ($entry['rule_ids'] ?? []); @endphp
                         <tr>
-                            <td class="text-nowrap">{{ date('Y-m-d H:i', (int) ($entry['created_at'] ?? 0)) }}</td>
+                            <td class="text-nowrap">{{ date('d/m/Y \h\o\r\a: H:i', (int) ($entry['created_at'] ?? 0)) }}</td>
                             <td class="text-break">{{ $entry['path'] ?? '' }}</td>
                             <td><code>{{ substr((string) ($entry['sha256'] ?? ''), 0, 12) }}</code></td>
                             <td>
@@ -437,7 +440,7 @@
                     <tbody>
                     @foreach ($verification['runs'] as $run)
                         <tr class="{{ $run['run_id'] === $verification['run_id'] ? 'table-active' : '' }}">
-                            <td class="text-nowrap">{{ date('d-m-Y H:i:s', (int) ($run['created_at'] ?? 0)) }}</td>
+                            <td class="text-nowrap">{{ date('d/m/Y \h\o\r\a: H:i', (int) ($run['created_at'] ?? 0)) }}</td>
                             <td>{{ (int) ($run['files'] ?? 0) }}</td>
                             <td>{{ (int) ($run['both_hits'] ?? 0) }}</td>
                             <td>{{ (int) ($run['only_a360'] ?? 0) }}</td>
@@ -508,7 +511,7 @@
                         <tbody>
                         @foreach ($learned as $item)
                             <tr>
-                                <td class="text-nowrap">{{ date('Y-m-d H:i', (int) ($item['created_at'] ?? 0)) }}</td>
+                                <td class="text-nowrap">{{ date('d/m/Y \h\o\r\a: H:i', (int) ($item['created_at'] ?? 0)) }}</td>
                                 <td class="text-break small">{{ $item['path'] ?: '-' }}</td>
                                 <td><code>{{ substr((string) ($item['sha256'] ?? ''), 0, 12) }}</code></td>
                                 <td class="text-right">
