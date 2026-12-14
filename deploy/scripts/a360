@@ -25,7 +25,7 @@ py() {
 
 with_worker() {
   # Añade el worker PHP AST solo si el usuario no indicó uno.
-  if [[ " $* " == *" --php-worker "* ]] || [ ! -x "$WORKER" ]; then
+  if [[ " $* " == *" --php-worker "* ]] || [ ! -f "$WORKER" ]; then
     printf '%s\n' "$@"
     return 0
   fi

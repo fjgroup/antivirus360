@@ -14,12 +14,14 @@ install -d -m 0755 "$ROOT" "$ROOT/daemon" "$SOCKET_DIR" "$STATE_DIR"
 
 # Código del daemon (no copiar encima de sí mismo cuando se ejecuta desde la instalación).
 if [ "$SRC/daemon/src" != "$ROOT/daemon/src" ]; then
-  cp -a "$SRC/daemon/src" "$ROOT/daemon/"
+  install -d -m 0755 "$ROOT/daemon/src"
+  cp -a "$SRC/daemon/src/." "$ROOT/daemon/src/"
   cp -a "$SRC/daemon/pyproject.toml" "$ROOT/daemon/"
 fi
 for DIR in php-ast-worker rules; do
   if [ -d "$SRC/$DIR" ] && [ "$SRC/$DIR" != "$ROOT/$DIR" ]; then
-    cp -a "$SRC/$DIR" "$ROOT/"
+    install -d -m 0755 "$ROOT/$DIR"
+    cp -a "$SRC/$DIR/." "$ROOT/$DIR/"
   fi
 done
 
