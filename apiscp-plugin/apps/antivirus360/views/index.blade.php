@@ -417,7 +417,9 @@
                             $rowHash = (string) ($row['sha256'] ?? '');
                             $isLearned = $rowHash !== '' && in_array($rowHash, $learnedHashes, true);
                             $isClamOnly = !empty($row['clamav']) && empty($row['antivirus360']);
+                            $isCleanBoth = empty($row['antivirus360']) && empty($row['clamav']);
                         @endphp
+                        @continue($isCleanBoth)
                         <tr class="{{ $isClamOnly ? 'table-warning' : '' }}">
                             <td class="text-nowrap">{{ $row['site'] ?? '-' }}</td>
                             <td class="text-break">
@@ -466,6 +468,7 @@
                 </table>
             </div>
             <p class="small text-muted mt-2 mb-0">
+                Solo se muestran archivos detectados por algún motor; los limpios para ambos se omiten.
                 Las filas amarillas son archivos que ClamAV detecta y Antivirus360 no:
                 ábrelos con el icono, revísalos y, si son maliciosos, pulsa <em>Aprender</em>.
             </p>
