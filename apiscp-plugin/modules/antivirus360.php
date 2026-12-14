@@ -24,6 +24,7 @@ class Antivirus360_Module extends Module_Skeleton
         'restore' => PRIVILEGE_SITE,
         'whitelist' => PRIVILEGE_SITE,
         'whitelist_remove' => PRIVILEGE_SITE,
+        'clean' => PRIVILEGE_SITE | PRIVILEGE_ADMIN,
         'daemon_status' => PRIVILEGE_ADMIN,
         'uninstall' => PRIVILEGE_ADMIN,
     ];
@@ -160,6 +161,62 @@ class Antivirus360_Module extends Module_Skeleton
             return error('la lista blanca requiere una cuenta de sitio');
         }
         return $this->daemon('whitelist_remove', ['id' => $id, 'site' => $site]);
+    }
+
+    /**
+     * Limpia el código malicioso extirpable de un incidente (AST de alta
+     * confianza) guardando antes una copia en el Vault.
+     */
+    public function clean(int $id): bool
+    {
+        $site = $this->siteId();
+        $params = ['limit' => 500];
+        if ($site !== '') {
+            $params['site'] = $site;
+        }
+        $incidents = $this->daemon('incidents', $params);
+        if (!is_array($incidents)) {
+            return error('no se pudieron leer los incidentes');
+        }
+        $target = null;
+        foreach ($incidents as $incident) {
+            if ((int) ($incident['id'] ?? 0) === $id) {
+                $target = $incident;
+                break;
+            }
+        }
+        if ($target === null) {
+            return error('incidente no encontrado');
+        }
+        $result = $this->daemon('clean', ['path' => (string) ($target['path'] ?? '')]);
+        if (!is_array($result) || isset($result['error'])) {
+            return error(
+                'No se pudo limpiar: %s',
+                is_array($result) ? ($result['error'] ?? 'error desconocido') : 'daemon no disponible'
+            );
+        }
+        $applied = (array) ($result['applied'] ?? []);
+        if ($applied) {
+            $ids = array_values(array_filter(array_map(
+                static fn ($item): string => (string) ($item['incident_id'] ?? ''),
+                $applied
+            )));
+            info(
+                'Limpieza aplicada en %d archivo(s). Copia en el Vault: %s. Si algo se rompió, restaura desde el Vault.',
+                count($applied),
+                $ids ? implode(', ', $ids) : '-'
+            );
+        } else {
+            $skipped = (array) ($result['skipped'] ?? []);
+            info(
+                'No se aplicó limpieza automática: %s',
+                (string) ($skipped[0]['reason'] ?? 'no hay una extirpación segura para este archivo')
+            );
+        }
+        if (!empty($result['errors'])) {
+            error('Errores durante la limpieza: %s', implode('; ', (array) $result['errors']));
+        }
+        return true;
     }
 
     /**

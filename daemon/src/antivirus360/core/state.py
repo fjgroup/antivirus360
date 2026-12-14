@@ -131,6 +131,15 @@ class StateStore:
             self._connection.commit()
             return int(cursor.lastrowid or 0)
 
+    def clear_incidents(self, path: str, site: str = "") -> int:
+        """Elimina los incidentes de una ruta (tras una limpieza correcta)."""
+        with self._lock:
+            cursor = self._connection.execute(
+                "DELETE FROM incidents WHERE path = ? AND site = ?", (path, site)
+            )
+            self._connection.commit()
+            return int(cursor.rowcount or 0)
+
     # -- whitelist ---------------------------------------------------------
     def add_whitelist(
         self,

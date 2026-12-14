@@ -127,6 +127,20 @@ class Page extends Page_Container
     }
 
     /**
+     * Aplica la limpieza quirúrgica de un incidente (con copia en el Vault).
+     */
+    public function clean()
+    {
+        $id = (int) ($_POST['id'] ?? 0);
+        if ($id <= 0) {
+            error('incidente inválido');
+            return $this->index();
+        }
+        \cmd('antivirus360_clean', $id);
+        return $this->index();
+    }
+
+    /**
      * Desinstala Antivirus360 (solo administrador y con confirmación).
      */
     public function uninstall()

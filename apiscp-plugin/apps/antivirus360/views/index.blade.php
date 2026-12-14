@@ -153,6 +153,16 @@
                                 @endforelse
                             </td>
                             <td class="text-nowrap">
+                                @if (in_array($incident['action'] ?? '', ['surgical', 'restore_cms'], true))
+                                    <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/clean" class="mb-1"
+                                          onsubmit="return confirm('¿Limpiar el código malicioso de este archivo? Se guardará una copia en el Vault por si algo se rompe.');">
+                                        <input type="hidden" name="_token" value="{{ $csrf }}">
+                                        <input type="hidden" name="id" value="{{ (int) ($incident['id'] ?? 0) }}">
+                                        <button type="submit" class="btn btn-sm btn-outline-warning" title="Extirpar solo el código malicioso detectado (copia previa en el Vault)">
+                                            <i class="fa fa-scissors"></i> Limpiar
+                                        </button>
+                                    </form>
+                                @endif
                                 @if (!$isAdmin)
                                     <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/whitelist" class="mb-0">
                                         <input type="hidden" name="_token" value="{{ $csrf }}">

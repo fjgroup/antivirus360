@@ -9,4 +9,5 @@ Route::post('scan', 'Page@scan');
 Route::post('restore', 'Page@restore');
 Route::post('whitelist', 'Page@whitelist');
 Route::post('whitelist-remove', 'Page@whitelistRemove');
+Route::post('clean', 'Page@clean');
 Route::post('uninstall', 'Page@uninstall');

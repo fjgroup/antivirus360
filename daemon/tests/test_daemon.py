@@ -215,6 +215,55 @@ def test_uninstall_schedules_systemd_run(tmp_path: Path, monkeypatch) -> None:
         daemon.state.close()
 
 
+def test_clean_applies_ast_removal_and_clears_incident(tmp_path: Path, monkeypatch) -> None:
+    target = _malicious_site_file(tmp_path)
+    daemon = _daemon(tmp_path)
+    try:
+        daemon.state.record_incident(
+            path=str(target), action="surgical", severity="critical", rule_ids=["R"], site="site1"
+        )
+
+        class Result:
+            path = target
+            logical_path = str(target)
+            sha256 = "abc"
+            findings: list = []
+            ast = {
+                "removal": {
+                    "ranges": [{"rule_ids": ["R"], "start": 0, "end": 1}],
+                    "confidence": "high",
+                    "lint_ok": True,
+                }
+            }
+
+        class Report:
+            results = [Result()]
+
+        class Entry:
+            incident_id = "20260101T000000Z-deadbeef"
+
+        monkeypatch.setattr(daemon.scanner, "scan", lambda path: Report())
+        monkeypatch.setattr(
+            "antivirus360.daemon.server.apply_removal", lambda *args, **kwargs: Entry()
+        )
+        response = daemon.dispatch({"cmd": "clean", "path": str(target)}, peer_uid=0)
+        assert response["ok"], response
+        assert response["data"]["applied"][0]["incident_id"] == Entry.incident_id
+        assert daemon.dispatch({"cmd": "incidents", "site": "site1"}, peer_uid=0)["data"] == []
+    finally:
+        daemon.state.close()
+
+
+def test_clean_rejects_path_outside_site_for_non_root(tmp_path: Path) -> None:
+    daemon = _daemon(tmp_path)
+    try:
+        response = daemon.dispatch({"cmd": "clean", "path": str(tmp_path)}, peer_uid=1000)
+        assert not response["ok"]
+        assert "no autorizado" in response["error"]
+    finally:
+        daemon.state.close()
+
+
 def test_whitelist_rejects_foreign_site(tmp_path: Path) -> None:
     target = _malicious_site_file(tmp_path)
     daemon = _daemon(tmp_path)

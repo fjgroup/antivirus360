@@ -22,7 +22,7 @@ from .. import __version__
 from ..core import StateStore
 from ..paths import SitePathResolver
 from ..scanner import Scanner
-from ..vault import Vault, VaultError
+from ..vault import Vault, VaultError, apply_removal
 from ..watchdog import Monitor
 
 MAX_REQUEST = 1024 * 1024
@@ -107,6 +107,21 @@ class Daemon:
                 if site:
                     self._release_scan(site)
             return {"ok": True, "data": report.to_dict()}
+        if command == "clean":
+            path = request.get("path")
+            if not isinstance(path, str) or not path:
+                return {"ok": False, "error": "falta path"}
+            resolved = SitePathResolver(self.scanner.config.virtual_root).resolve(path)
+            if not self._authorized_for_site(resolved.site, peer_uid):
+                return {"ok": False, "error": "no autorizado"}
+            site = resolved.site
+            if site and not self._acquire_scan(site):
+                return {"ok": False, "error": f"ya hay un escaneo en curso para {site}"}
+            try:
+                return self._clean_path(Path(path), site)
+            finally:
+                if site:
+                    self._release_scan(site)
         if command == "incidents":
             site = request.get("site")
             if not isinstance(site, str) and peer_uid != 0 and not self._is_panel(peer_uid):
@@ -347,6 +362,60 @@ class Daemon:
                 for finding in result.findings
                 if not self.state.is_whitelisted(result.path, result.sha256, finding.rule_id)
             ]
+
+    def _clean_path(self, path: Path, site: str) -> dict[str, Any]:
+        """Aplica solo extirpaciones AST de alta confianza, con copia previa en el Vault."""
+        report = self.scanner.scan(path)
+        applied: list[dict[str, Any]] = []
+        skipped: list[dict[str, Any]] = []
+        errors: list[str] = []
+        for result in report.results:
+            removal = (result.ast or {}).get("removal")
+            if not isinstance(removal, dict) or not removal.get("ranges"):
+                continue
+            ranges = removal["ranges"]
+            rule_ids = sorted(
+                {str(rule) for item in ranges for rule in item.get("rule_ids", [])}
+            )
+            record: dict[str, Any] = {
+                "path": str(result.path),
+                "logical_path": result.logical_path,
+                "confidence": str(removal.get("confidence", "low")),
+                "ranges": len(ranges),
+                "rule_ids": rule_ids,
+            }
+            if record["confidence"] != "high" or removal.get("lint_ok") is not True:
+                record["reason"] = "requiere revisión manual"
+                skipped.append(record)
+                continue
+            if removal.get("would_empty") is True:
+                record["reason"] = "el archivo quedaría vacío; requiere cuarentena"
+                skipped.append(record)
+                continue
+            try:
+                entry = apply_removal(
+                    result.path,
+                    ranges,
+                    self.vault,
+                    site=site,
+                    rule_ids=rule_ids,
+                    logical_path=result.logical_path,
+                    expected_sha256=result.sha256,
+                )
+            except (OSError, VaultError) as exc:
+                record["error"] = str(exc)
+                errors.append(f"{result.path}: {exc}")
+                skipped.append(record)
+                continue
+            record["incident_id"] = entry.incident_id
+            applied.append(record)
+
+            # El incidente detectado ya no aplica: se reemplaza por lo que quede.
+            remaining = self.scanner.scan(Path(result.path))
+            self._apply_whitelist(remaining)
+            self.state.clear_incidents(str(result.path), site)
+            self._record_report_incidents(remaining, site)
+        return {"ok": True, "data": {"applied": applied, "skipped": skipped, "errors": errors}}
 
     def _record_report_incidents(self, report: Any, site: str) -> None:
         """Guarda como incidentes las detecciones de un escaneo bajo demanda."""
