@@ -238,7 +238,7 @@ def _ast_findings(ast: dict[str, object]) -> list[Finding]:
         findings.append(
             Finding(
                 rule_id=str(item.get("rule_id", "A360-AST-UNKNOWN")),
-                title=str(item.get("title", "Hallazgo AST")),
+                title=str(item.get("title", "Detección AST")),
                 severity=Severity.parse(str(item.get("severity", "medium"))),
                 remediation=_remediation(item.get("remediation")),
                 line=_int_or_none(item.get("line")),

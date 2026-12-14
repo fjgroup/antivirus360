@@ -1,4 +1,4 @@
-"""Resume un informe JSON de a360: hallazgos por regla y archivos con más ruido."""
+"""Resume un informe JSON de a360: detecciones por regla y archivos con más ruido."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ def main(argv: list[str]) -> int:
         print(f"\n{report['root']}")
         print(
             f"  archivos={report['files_scanned']}  omitidos={report['files_skipped']}"
-            f"  hallazgos={report['findings_count']}  duración={report['duration_seconds']}s"
+            f"  detecciones={report['findings_count']}  duración={report['duration_seconds']}s"
         )
         print(f"  por severidad: {dict(severities)}")
         for rule, count in rules.most_common():

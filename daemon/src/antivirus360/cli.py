@@ -395,10 +395,10 @@ def _print_human(report: ScanReport) -> None:
             print(f"    - {error}")
 
     if report.findings_count == 0:
-        print("\n  Sin hallazgos.")
+        print("\n  Sin detecciones.")
     else:
         print(
-            f"\n  Resumen: {report.findings_count} hallazgo(s) en "
+            f"\n  Resumen: {report.findings_count} detección(es) en "
             f"{report.infected_files} archivo(s); severidad máxima: "
             f"{report.highest_severity().value}."
         )
@@ -798,7 +798,7 @@ def _run_watch(args: argparse.Namespace) -> int:
                 rule_ids=[finding.rule_id for finding in findings],
                 site=site,
             )
-            print(f"[ALERTA] {path}: {len(findings)} hallazgo(s)", flush=True)
+            print(f"[ALERTA] {path}: {len(findings)} detección(es)", flush=True)
             for finding in findings[:5]:
                 print(f"    - {finding.rule_id} línea {finding.line}: {finding.title}", flush=True)
         else:
@@ -874,7 +874,7 @@ def _run_db(args: argparse.Namespace) -> int:
                 f"\n{credential['cms']}  {credential['database']}@{credential['host']}"
                 f"  ({credential['source']})"
             )
-            print(f"  hallazgos: {len(findings)}")
+            print(f"  detecciones: {len(findings)}")
             for finding in findings[:20]:
                 assert isinstance(finding, dict)
                 print(

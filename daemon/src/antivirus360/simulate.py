@@ -99,7 +99,7 @@ def run_simulation(
             _check(
                 f"{relative}: {rule_id}",
                 rule_id in rule_ids,
-                ", ".join(sorted(rule_ids)) or "sin hallazgos",
+                ", ".join(sorted(rule_ids)) or "sin detecciones",
             )
         )
 

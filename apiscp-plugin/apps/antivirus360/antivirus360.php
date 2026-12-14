@@ -149,7 +149,13 @@ class Page extends Page_Container
         if (is_array($result) && !isset($result['error'])) {
             $files = (int) ($result['files_scanned'] ?? 0);
             $findings = (int) ($result['findings_count'] ?? 0);
-            info('Escaneo completado: %d archivo(s) revisados, %d hallazgo(s).', $files, $findings);
+            $infected = (int) ($result['infected_files'] ?? 0);
+            info(
+                'Escaneo completado: %d archivo(s) revisados, %d detección(es) en %d archivo(s).',
+                $files,
+                $findings,
+                $infected
+            );
         } elseif (is_array($result) && isset($result['error'])) {
             error('No se pudo completar el escaneo: %s', $result['error']);
         }

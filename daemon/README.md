@@ -20,7 +20,7 @@ PYTHONPATH=src python -m antivirus360 scan /ruta/a/escanclear --json --output in
 PYTHONPATH=src python -m antivirus360 compare /ruta/al/corpus --clamscan clamdscan
 ```
 
-Códigos de salida: `0` sin hallazgos, `1` hallazgos, `2` error.
+Códigos de salida: `0` sin detecciones, `1` detecciones, `2` error.
 
 ## Pruebas
 
