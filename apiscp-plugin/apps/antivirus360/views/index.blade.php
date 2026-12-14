@@ -279,14 +279,14 @@
         <p class="small mb-2">
             Se detendrá el daemon y se retirarán la app y el módulo del panel.
             Los datos (Vault e incidentes) se conservan; para borrarlos usa
-            <code>a360 uninstall --purge</code> desde la terminal.
+            <code>./deploy/uninstall.sh --purge</code> desde el repositorio.
         </p>
         <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/uninstall"
               onsubmit="return confirm('¿Desinstalar Antivirus360?');">
             <input type="hidden" name="_token" value="{{ $csrf }}">
-            <div class="form-check mb-2">
-                <input class="form-check-input" type="checkbox" name="confirm" value="1" id="a360-confirm" required>
-                <label class="form-check-label small" for="a360-confirm">
+            <div class="mb-2">
+                <input type="checkbox" name="confirm" value="1" id="a360-confirm" required>
+                <label class="small mb-0 ml-1" for="a360-confirm">
                     Confirmo que quiero desinstalar Antivirus360
                 </label>
             </div>
