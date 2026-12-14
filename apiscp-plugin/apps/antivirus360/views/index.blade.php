@@ -140,7 +140,22 @@
                             @if ($isAdmin)
                                 <td class="text-nowrap">{{ $incident['site'] ?: '-' }}</td>
                             @endif
-                            <td class="text-break">{{ $incident['path'] ?? '' }}</td>
+                            @php
+                                $physicalPath = (string) ($incident['path'] ?? '');
+                                $virtualPath = preg_replace('#^/home/virtual/[^/]+/(?:fst|shadow)#', '', $physicalPath);
+                                $fileManagerUrl = $virtualPath && $virtualPath !== $physicalPath
+                                    ? \Template_Engine::app('filemanager') . '?cwd=' . urlencode(dirname($virtualPath)) . '&f=' . urlencode($virtualPath)
+                                    : '';
+                            @endphp
+                            <td class="text-break">
+                                {{ $physicalPath }}
+                                @if ($fileManagerUrl)
+                                    <a href="{{ $fileManagerUrl }}" target="_blank" rel="noopener" class="ml-1"
+                                       title="Abrir en el gestor de archivos">
+                                        <i class="fa fa-folder-open"></i>
+                                    </a>
+                                @endif
+                            </td>
                             <td>{{ $actionLabels[$incident['action'] ?? ''] ?? ($incident['action'] ?? '') }}</td>
                             <td><span class="badge badge-{{ $badge }}" @if ($badge === 'light') style="color: #212529; background: #f8f9fa; border: 1px solid #dee2e6;" @endif>{{ $severity }}</span></td>
                             <td class="small">
