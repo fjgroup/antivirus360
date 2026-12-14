@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 from antivirus360.core import StateStore
@@ -46,6 +47,28 @@ def test_state_cache_and_incidents(tmp_path: Path) -> None:
         incidents = store.list_incidents(site="site1")
         assert [item["id"] for item in incidents] == [second, first]
         assert incidents[0]["rule_ids"] == ["R2"]
+    finally:
+        store.close()
+
+
+def test_state_migrates_incidents_engine(tmp_path: Path) -> None:
+    db = tmp_path / "old.db"
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "CREATE TABLE incidents (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "site TEXT NOT NULL DEFAULT '', path TEXT NOT NULL, action TEXT NOT NULL, "
+        "severity TEXT NOT NULL, rule_ids TEXT NOT NULL DEFAULT '[]', "
+        "incident_uuid TEXT, created_at REAL NOT NULL)"
+    )
+    conn.execute(
+        "INSERT INTO incidents (path, action, severity, created_at) "
+        "VALUES ('/x.php', 'review', 'high', 1)"
+    )
+    conn.commit()
+    conn.close()
+    store = StateStore(db)
+    try:
+        assert store.list_incidents()[0]["engine"] == "a360"
     finally:
         store.close()
 

@@ -35,7 +35,6 @@ CREATE TABLE IF NOT EXISTS incidents (
     created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_incidents_site ON incidents(site, created_at);
-CREATE INDEX IF NOT EXISTS idx_incidents_engine ON incidents(engine, created_at);
 CREATE TABLE IF NOT EXISTS whitelist (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     site TEXT NOT NULL DEFAULT '',
