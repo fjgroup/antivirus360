@@ -5,7 +5,14 @@
     $isAdmin = \UCard::get()->is('admin');
     $status = $Page->getStatus();
     $incidents = $Page->getIncidents();
-    $vault = $isAdmin ? [] : $Page->getVaultEntries();
+    $selectedRun = (string) ($_GET['run'] ?? '');
+    if ($selectedRun !== '') {
+        $incidents = array_values(array_filter(
+            $incidents,
+            static fn ($item) => (string) ($item['run_id'] ?? '') === $selectedRun
+        ));
+    }
+    $vault = $Page->getVaultEntries();
     $whitelist = $isAdmin ? [] : $Page->getWhitelist();
     $watchdog = is_array($status['watchdog'] ?? null) ? $status['watchdog'] : [];
     $csrf = \Session::get(\Auth_UI::CSRF_KEY, '');
@@ -16,7 +23,11 @@
         'restore_cms' => 'restaurar CMS',
         'quarantine' => 'cuarentena',
     ];
-    $fileManagerUrl = static function (string $physicalPath): string {
+    $fileManagerUrl = static function (string $physicalPath) use ($isAdmin): string {
+        // La app filemanager no está disponible para el rol admin (404).
+        if ($isAdmin) {
+            return '';
+        }
         $virtualPath = preg_replace('#^/home/virtual/[^/]+/(?:fst|shadow)#', '', $physicalPath);
         if (!$virtualPath || $virtualPath === $physicalPath) {
             return '';
@@ -198,16 +209,14 @@
                             </td>
                             <td class="text-nowrap">
                                 @if ($engine === 'a360')
-                                    @if (in_array($incident['action'] ?? '', ['surgical', 'restore_cms'], true))
-                                        <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/clean" class="mb-1"
-                                              onsubmit="return confirm('¿Limpiar el código malicioso de este archivo? Se guardará una copia en el Vault por si algo se rompe.');">
-                                            <input type="hidden" name="_token" value="{{ $csrf }}">
-                                            <input type="hidden" name="id" value="{{ (int) ($incident['id'] ?? 0) }}">
-                                            <button type="submit" class="btn btn-sm btn-outline-warning" title="Extirpar solo el código malicioso detectado (copia previa en el Vault)">
-                                                <i class="fa fa-scissors"></i> Limpiar
-                                            </button>
-                                        </form>
-                                    @endif
+                                    <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/clean" class="mb-1"
+                                          onsubmit="return confirm('¿Limpiar el código malicioso de este archivo? Se guardará una copia en el Vault por si algo se rompe.');">
+                                        <input type="hidden" name="_token" value="{{ $csrf }}">
+                                        <input type="hidden" name="id" value="{{ (int) ($incident['id'] ?? 0) }}">
+                                        <button type="submit" class="btn btn-sm btn-outline-warning" title="Extirpar solo el código malicioso detectado (copia previa en el Vault)">
+                                            <i class="fa fa-scissors"></i> Limpiar
+                                        </button>
+                                    </form>
                                     @if (!$isAdmin)
                                         <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/whitelist" class="mb-0">
                                             <input type="hidden" name="_token" value="{{ $csrf }}">
@@ -239,8 +248,13 @@
     @endif
 </div>
 @endforeach
+@if ($selectedRun !== '')
+    <div class="alert alert-info small d-flex justify-content-between align-items-center mt-3 mb-0">
+        <span>Mostrando incidentes de la ejecución <code>{{ $selectedRun }}</code>.</span>
+        <a href="{{ \Template_Engine::app('antivirus360') }}" class="btn btn-sm btn-outline-secondary">Quitar filtro</a>
+    </div>
+@endif
 
-@if (!$isAdmin)
 <div class="card mt-3">
     <div class="card-header d-flex justify-content-between align-items-center">
         <span><i class="fa fa-undo"></i> Copias restaurables (Vault)</span>
@@ -257,6 +271,9 @@
                 <thead>
                     <tr>
                         <th>Fecha</th>
+                        @if ($isAdmin)
+                            <th>Sitio</th>
+                        @endif
                         <th>Ruta</th>
                         <th>Acción</th>
                         <th>Estado</th>
@@ -270,6 +287,9 @@
                         @endphp
                         <tr>
                             <td class="text-nowrap">{{ $entry['created_at'] ?? '' }}</td>
+                            @if ($isAdmin)
+                                <td class="text-nowrap">{{ $entry['site'] ?: '-' }}</td>
+                            @endif
                             <td class="text-break">{{ $entry['path'] ?? '' }}</td>
                             <td>{{ $actionLabels[$entry['action'] ?? ''] ?? ($entry['action'] ?? '') }}</td>
                             <td>
@@ -298,6 +318,7 @@
     @endif
 </div>
 
+@if (!$isAdmin)
 <div class="card mt-3">
     <div class="card-header d-flex justify-content-between align-items-center">
         <span><i class="fa fa-list-alt"></i> Lista blanca</span>

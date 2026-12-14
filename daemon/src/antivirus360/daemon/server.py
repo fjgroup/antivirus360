@@ -168,25 +168,34 @@ class Daemon:
             return {"ok": True, "data": rows}
         if command == "vault_list":
             site = request.get("site")
-            if not isinstance(site, str) or not site:
+            if isinstance(site, str) and site:
+                if not self._authorized_for_site(site, peer_uid):
+                    return {"ok": False, "error": "no autorizado"}
+                entries = self.vault.list(site)
+            elif peer_uid == 0 or self._is_panel(peer_uid):
+                # El administrador ve las copias de todas las cuentas.
+                entries = self.vault.list(None)
+            else:
                 return {"ok": False, "error": "site requerido"}
-            if not self._authorized_for_site(site, peer_uid):
-                return {"ok": False, "error": "no autorizado"}
-            entries = [entry.metadata for entry in self.vault.list(site)]
-            return {"ok": True, "data": entries}
+            return {
+                "ok": True,
+                "data": [dict(entry.metadata, site=entry.site) for entry in entries],
+            }
         if command == "restore":
             incident_id = request.get("incident_id")
             site = request.get("site")
             if not isinstance(incident_id, str) or not incident_id:
                 return {"ok": False, "error": "falta incident_id"}
-            if not isinstance(site, str) or not site:
-                return {"ok": False, "error": "site requerido"}
-            if not self._authorized_for_site(site, peer_uid):
-                return {"ok": False, "error": "no autorizado"}
             try:
                 entry = self.vault.load(incident_id)
-                if entry.site != site:
+            except VaultError as exc:
+                return {"ok": False, "error": str(exc)}
+            if isinstance(site, str) and site:
+                if not self._authorized_for_site(site, peer_uid) or entry.site != site:
                     return {"ok": False, "error": "no autorizado"}
+            elif peer_uid != 0 and not self._is_panel(peer_uid):
+                return {"ok": False, "error": "site requerido"}
+            try:
                 target = self.vault.restore(incident_id)
             except (VaultError, OSError) as exc:
                 return {"ok": False, "error": str(exc)}

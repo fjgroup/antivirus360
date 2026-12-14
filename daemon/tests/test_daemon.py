@@ -379,5 +379,15 @@ def test_restore_from_vault(tmp_path: Path) -> None:
         )
         assert restored["ok"], restored
         assert target.read_bytes() == original
+        # El administrador ve todas las copias y puede restaurar sin sitio.
+        all_entries = daemon.dispatch({"cmd": "vault_list"}, peer_uid=0)
+        assert all_entries["ok"]
+        assert {item["site"] for item in all_entries["data"]} == {"site1"}
+        target.write_bytes(b"<?php echo 'cleaned2';")
+        restored_admin = daemon.dispatch(
+            {"cmd": "restore", "incident_id": entry.incident_id}, peer_uid=0
+        )
+        assert restored_admin["ok"], restored_admin
+        assert target.read_bytes() == original
     finally:
         daemon.state.close()

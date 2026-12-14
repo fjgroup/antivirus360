@@ -97,10 +97,8 @@ class Antivirus360_Module extends Module_Skeleton
     public function vault_list(): array|false
     {
         $site = $this->siteId();
-        if ($site === '') {
-            return [];
-        }
-        return $this->daemon('vault_list', ['site' => $site]);
+        // Sin sitio (administrador) el daemon devuelve las copias de todas las cuentas.
+        return $this->daemon('vault_list', $site !== '' ? ['site' => $site] : []);
     }
 
     /**
@@ -108,14 +106,15 @@ class Antivirus360_Module extends Module_Skeleton
      */
     public function restore(string $incidentId): array|false
     {
-        $site = $this->siteId();
-        if ($site === '') {
-            return error('la restauración requiere una cuenta de sitio');
-        }
         if (preg_match('/^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$/', $incidentId) !== 1) {
             return error('identificador de incidente inválido');
         }
-        return $this->daemon('restore', ['incident_id' => $incidentId, 'site' => $site]);
+        $site = $this->siteId();
+        $params = ['incident_id' => $incidentId];
+        if ($site !== '') {
+            $params['site'] = $site;
+        }
+        return $this->daemon('restore', $params);
     }
 
     /**
