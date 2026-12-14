@@ -41,6 +41,13 @@ CREATE TABLE IF NOT EXISTS whitelist (
     created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_whitelist_site ON whitelist(site, path);
+CREATE TABLE IF NOT EXISTS hash_blacklist (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sha256 TEXT NOT NULL UNIQUE,
+    path TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL
+);
 """
 
 
@@ -139,6 +146,38 @@ class StateStore:
             )
             self._connection.commit()
             return int(cursor.rowcount or 0)
+
+    # -- hash blacklist (aprendizaje) --------------------------------------
+    def add_hash(self, sha256: str, path: str = "", note: str = "") -> int:
+        with self._lock:
+            self._connection.execute(
+                "INSERT INTO hash_blacklist (sha256, path, note, created_at) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(sha256) DO UPDATE SET path = excluded.path, note = excluded.note",
+                (sha256, path, note, time.time()),
+            )
+            self._connection.commit()
+            row = self._connection.execute(
+                "SELECT id FROM hash_blacklist WHERE sha256 = ?", (sha256,)
+            ).fetchone()
+            return int(row["id"]) if row else 0
+
+    def list_hashes(self, limit: int = 200) -> list[dict[str, Any]]:
+        rows = self._connection.execute(
+            "SELECT * FROM hash_blacklist ORDER BY created_at DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def remove_hash(self, row_id: int) -> bool:
+        with self._lock:
+            cursor = self._connection.execute(
+                "DELETE FROM hash_blacklist WHERE id = ?", (row_id,)
+            )
+            self._connection.commit()
+            return bool(cursor.rowcount)
+
+    def hashes(self) -> set[str]:
+        rows = self._connection.execute("SELECT sha256 FROM hash_blacklist").fetchall()
+        return {row["sha256"] for row in rows}
 
     # -- whitelist ---------------------------------------------------------
     def add_whitelist(

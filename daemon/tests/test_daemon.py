@@ -287,6 +287,36 @@ def test_compare_status_and_cache(tmp_path: Path, monkeypatch) -> None:
         daemon.state.close()
 
 
+def test_learn_hash_and_unlearn(tmp_path: Path, monkeypatch) -> None:
+    corpus = tmp_path / "corpus"
+    (corpus / "infected").mkdir(parents=True)
+    sample = corpus / "infected" / "sample.php"
+    sample.write_text("<?php echo 1;", encoding="utf-8")
+    monkeypatch.setattr("antivirus360.daemon.server.COMPARE_CORPUS", corpus)
+    daemon = _daemon(tmp_path)
+    try:
+        learned = daemon.dispatch(
+            {"cmd": "learn_hash", "path": "infected/sample.php"}, peer_uid=0
+        )
+        assert learned["ok"], learned
+        digest = learned["data"]["sha256"]
+        assert digest in daemon.scanner.config.hash_blacklist
+        scanned = daemon.dispatch({"cmd": "scan", "path": str(sample)}, peer_uid=0)
+        assert any(
+            finding["rule_id"] == "A360-HASH-BLACKLIST"
+            for result in scanned["data"]["results"]
+            for finding in result["findings"]
+        )
+        listed = daemon.dispatch({"cmd": "hash_blacklist"}, peer_uid=0)["data"]
+        assert listed[0]["sha256"] == digest
+        assert daemon.dispatch({"cmd": "learn_hash", "path": "../x"}, peer_uid=0)["ok"] is False
+        removed = daemon.dispatch({"cmd": "unlearn_hash", "id": listed[0]["id"]}, peer_uid=0)
+        assert removed["data"]["removed"] is True
+        assert digest not in daemon.scanner.config.hash_blacklist
+    finally:
+        daemon.state.close()
+
+
 def test_whitelist_rejects_foreign_site(tmp_path: Path) -> None:
     target = _malicious_site_file(tmp_path)
     daemon = _daemon(tmp_path)

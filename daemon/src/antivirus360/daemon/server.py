@@ -60,6 +60,7 @@ class Daemon:
         self._watch_lock = threading.Lock()
         self._scanning: set[str] = set()
         self._scan_lock = threading.Lock()
+        self._refresh_hash_blacklist()
 
     # -- protocol ----------------------------------------------------------
     def dispatch(self, request: dict[str, Any], peer_uid: int) -> dict[str, Any]:
@@ -97,6 +98,20 @@ class Daemon:
             if command == "compare":
                 return self._run_compare()
             return {"ok": True, "data": self._compare_status()}
+        if command in {"learn_hash", "hash_blacklist", "unlearn_hash"}:
+            if peer_uid != 0 and not self._is_panel(peer_uid):
+                return {"ok": False, "error": "no autorizado"}
+            if command == "hash_blacklist":
+                return {"ok": True, "data": self.state.list_hashes()}
+            if command == "learn_hash":
+                return self._learn_hash(request.get("path"))
+            try:
+                row_id = int(request.get("id", 0))
+            except (TypeError, ValueError):
+                row_id = 0
+            removed = self.state.remove_hash(row_id)
+            self._refresh_hash_blacklist()
+            return {"ok": True, "data": {"removed": removed}}
         if command == "scan":
             path = request.get("path")
             if not isinstance(path, str) or not path:
@@ -333,6 +348,22 @@ class Daemon:
                 rule_ids=[finding.rule_id for finding in remaining],
                 site=site,
             )
+
+    def _refresh_hash_blacklist(self) -> None:
+        self.scanner.config.hash_blacklist = frozenset(self.state.hashes())
+
+    def _learn_hash(self, relative: Any) -> dict[str, Any]:
+        """Marca el hash de una muestra del corpus para que A360 la reconozca."""
+        if not isinstance(relative, str) or not relative:
+            return {"ok": False, "error": "falta path"}
+        root = COMPARE_CORPUS.resolve()
+        target = (root / relative).resolve()
+        if not target.is_relative_to(root) or not target.is_file():
+            return {"ok": False, "error": "ruta fuera del corpus"}
+        digest = hashlib.sha256(target.read_bytes()).hexdigest()
+        row_id = self.state.add_hash(digest, path=str(target))
+        self._refresh_hash_blacklist()
+        return {"ok": True, "data": {"id": row_id, "sha256": digest, "path": str(target)}}
 
     def _compare_cache_path(self) -> Path:
         return self.config.state_db.parent / "compare.json"

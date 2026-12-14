@@ -11,4 +11,6 @@ Route::post('whitelist', 'Page@whitelist');
 Route::post('whitelist-remove', 'Page@whitelistRemove');
 Route::post('clean', 'Page@clean');
 Route::post('compare', 'Page@compare');
+Route::post('learn', 'Page@learn');
+Route::post('unlearn', 'Page@unlearn');
 Route::post('uninstall', 'Page@uninstall');

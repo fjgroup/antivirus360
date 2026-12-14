@@ -350,6 +350,8 @@
             $compare = $Page->getCompare();
             $report = is_array($compare['report'] ?? null) ? $compare['report'] : null;
             $metrics = is_array($report['metrics'] ?? null) ? $report['metrics'] : [];
+            $learned = $Page->getLearnedHashes();
+            $learnedHashes = array_column($learned, 'sha256');
         @endphp
         <p class="small text-muted">
             Corpus etiquetado (<code>infected/</code> + <code>clean/</code>):
@@ -420,14 +422,32 @@
                     <div class="table-responsive">
                         <table class="table table-sm mb-0">
                             <thead>
-                                <tr><th>Archivo</th><th>Motor</th><th>Detalle</th></tr>
+                                <tr><th>Archivo</th><th>Motor</th><th>Detalle</th><th></th></tr>
                             </thead>
                             <tbody>
                             @foreach ($onlyClam as $row)
+                                @php
+                                    $rowHash = (string) ($row['sha256'] ?? '');
+                                    $isLearned = $rowHash !== '' && in_array($rowHash, $learnedHashes, true);
+                                @endphp
                                 <tr>
                                     <td class="text-break"><code>{{ $compare['corpus'] }}/{{ $row['path'] }}</code></td>
                                     <td><span class="badge badge-warning">solo ClamAV</span></td>
                                     <td class="small">{{ $row['clamav_detail'] ?: 'detectado por ClamAV' }}</td>
+                                    <td class="text-right">
+                                        @if ($isLearned)
+                                            <span class="badge badge-success">aprendido</span>
+                                        @else
+                                            <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/learn" class="mb-0">
+                                                <input type="hidden" name="_token" value="{{ $csrf }}">
+                                                <input type="hidden" name="path" value="{{ $row['path'] }}">
+                                                <button type="submit" class="btn btn-sm btn-outline-primary"
+                                                        title="Que Antivirus360 reconozca este archivo por su hash">
+                                                    <i class="fa fa-graduation-cap"></i> Aprender
+                                                </button>
+                                            </form>
+                                        @endif
+                                    </td>
                                 </tr>
                             @endforeach
                             @foreach ($onlyOurs as $row)
@@ -435,16 +455,48 @@
                                     <td class="text-break"><code>{{ $compare['corpus'] }}/{{ $row['path'] }}</code></td>
                                     <td><span class="badge badge-info">solo Antivirus360</span></td>
                                     <td class="small">{{ implode(', ', (array) ($row['our_rules'] ?? [])) }}</td>
+                                    <td></td>
                                 </tr>
                             @endforeach
                             </tbody>
                         </table>
                     </div>
                     <p class="small text-muted mt-2 mb-0">
-                        Revisa los archivos “solo ClamAV”: si son maliciosos, añade una regla
-                        YARA en <code>rules/yara/</code> para que Antivirus360 también los reconozca.
+                        Revisa los archivos “solo ClamAV” antes de pulsar <em>Aprender</em>:
+                        el hash quedará marcado como malicioso para Antivirus360.
                     </p>
                 @endif
+            </div>
+        @endif
+
+        @if (!empty($learned))
+            <div class="mt-3">
+                <h6 class="mb-2">Hashes aprendidos</h6>
+                <div class="table-responsive">
+                    <table class="table table-sm mb-0">
+                        <thead>
+                            <tr><th>Fecha</th><th>Archivo</th><th>Hash</th><th></th></tr>
+                        </thead>
+                        <tbody>
+                        @foreach ($learned as $item)
+                            <tr>
+                                <td class="text-nowrap">{{ date('Y-m-d H:i', (int) ($item['created_at'] ?? 0)) }}</td>
+                                <td class="text-break small">{{ $item['path'] ?: '-' }}</td>
+                                <td><code>{{ substr((string) ($item['sha256'] ?? ''), 0, 12) }}</code></td>
+                                <td class="text-right">
+                                    <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/unlearn" class="mb-0">
+                                        <input type="hidden" name="_token" value="{{ $csrf }}">
+                                        <input type="hidden" name="id" value="{{ (int) ($item['id'] ?? 0) }}">
+                                        <button type="submit" class="btn btn-sm btn-outline-danger">
+                                            <i class="fa fa-times"></i> Quitar
+                                        </button>
+                                    </form>
+                                </td>
+                            </tr>
+                        @endforeach
+                        </tbody>
+                    </table>
+                </div>
             </div>
         @endif
     </div>

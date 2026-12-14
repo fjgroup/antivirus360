@@ -27,6 +27,9 @@ class Antivirus360_Module extends Module_Skeleton
         'clean' => PRIVILEGE_SITE | PRIVILEGE_ADMIN,
         'compare' => PRIVILEGE_ADMIN,
         'compare_status' => PRIVILEGE_ADMIN,
+        'learn_hash' => PRIVILEGE_ADMIN,
+        'hash_blacklist' => PRIVILEGE_ADMIN,
+        'unlearn_hash' => PRIVILEGE_ADMIN,
         'daemon_status' => PRIVILEGE_ADMIN,
         'uninstall' => PRIVILEGE_ADMIN,
     ];
@@ -235,6 +238,33 @@ class Antivirus360_Module extends Module_Skeleton
     public function compare_status(): array|false
     {
         return $this->daemon('compare_status');
+    }
+
+    /**
+     * Marca el hash de una muestra del corpus para que A360 la reconozca.
+     */
+    public function learn_hash(string $path): array|false
+    {
+        if ($path === '') {
+            return error('falta la ruta');
+        }
+        return $this->daemon('learn_hash', ['path' => $path]);
+    }
+
+    /**
+     * Hashes aprendidos desde el panel.
+     */
+    public function hash_blacklist(): array|false
+    {
+        return $this->daemon('hash_blacklist');
+    }
+
+    /**
+     * Elimina un hash aprendido.
+     */
+    public function unlearn_hash(int $id): array|false
+    {
+        return $this->daemon('unlearn_hash', ['id' => $id]);
     }
 
     /**

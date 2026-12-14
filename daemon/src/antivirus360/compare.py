@@ -58,6 +58,7 @@ class Row:
     clamav: bool
     our_rules: list[str] = field(default_factory=list)
     clamav_detail: str = ""
+    sha256: str = ""
 
 
 def compare_corpus(
@@ -96,6 +97,7 @@ def compare_corpus(
                         clamav=clam_hit,
                         our_rules=sorted({finding.rule_id for finding in decision.findings}),
                         clamav_detail=clam_detail,
+                        sha256=decision.sha256,
                     )
                 )
                 _score(ours, really_infected, our_hit)
@@ -111,6 +113,7 @@ def compare_corpus(
                 "clamav": row.clamav,
                 "our_rules": row.our_rules,
                 "clamav_detail": row.clamav_detail,
+                "sha256": row.sha256,
             }
             for row in rows
         ],

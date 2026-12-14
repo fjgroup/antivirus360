@@ -85,3 +85,16 @@ def test_scan_with_php_worker(fixtures_dir: Path) -> None:
     assert isinstance(removal, dict)
     assert removal["ranges"]
     assert removal["lint_ok"] is True
+
+def test_hash_blacklist_marks_file(tmp_path: Path) -> None:
+    target = tmp_path / "sample.php"
+    target.write_text("<?php echo 1;", encoding="utf-8")
+    digest = hashlib.sha256(target.read_bytes()).hexdigest()
+    config = ScannerConfig(
+        enable_yara=False,
+        enable_php_ast=False,
+        hash_blacklist=frozenset({digest}),
+    )
+    with Scanner(config) as scanner:
+        result = scanner.scan_file(target)
+    assert any(finding.rule_id == "A360-HASH-BLACKLIST" for finding in result.findings)

@@ -138,6 +138,61 @@ class Page extends Page_Container
     }
 
     /**
+     * Hashes marcados como maliciosos desde el panel.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function getLearnedHashes(): array
+    {
+        $entries = \cmd('antivirus360_hash_blacklist');
+        if (!is_array($entries) || isset($entries['error'])) {
+            return [];
+        }
+        return array_values(array_filter($entries, 'is_array'));
+    }
+
+    /**
+     * Aprende el hash de una muestra del corpus (ClamAV la detectó y A360 no).
+     */
+    public function learn()
+    {
+        $path = (string) ($_POST['path'] ?? '');
+        if ($path === '') {
+            error('falta la ruta de la muestra');
+            return $this->index();
+        }
+        $result = \cmd('antivirus360_learn_hash', $path);
+        if (is_array($result) && isset($result['error'])) {
+            error('No se pudo aprender el hash: %s', $result['error']);
+        } elseif (is_array($result)) {
+            info(
+                'Hash aprendido: Antivirus360 reconocerá ese archivo (%s).',
+                substr((string) ($result['sha256'] ?? ''), 0, 12)
+            );
+        }
+        return $this->index();
+    }
+
+    /**
+     * Elimina un hash aprendido.
+     */
+    public function unlearn()
+    {
+        $id = (int) ($_POST['id'] ?? 0);
+        if ($id <= 0) {
+            error('entrada inválida');
+            return $this->index();
+        }
+        $result = \cmd('antivirus360_unlearn_hash', $id);
+        if (is_array($result) && isset($result['error'])) {
+            error('No se pudo quitar el aprendizaje: %s', $result['error']);
+        } elseif (is_array($result)) {
+            info('Aprendizaje eliminado.');
+        }
+        return $this->index();
+    }
+
+    /**
      * Ejecuta la comparación A360 vs ClamAV sobre el corpus.
      */
     public function compare()

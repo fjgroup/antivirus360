@@ -129,6 +129,18 @@ class Scanner:
         findings: list[Finding] = []
         ast: dict[str, object] | None = None
 
+        if digest in self.config.hash_blacklist:
+            findings.append(
+                Finding(
+                    rule_id="A360-HASH-BLACKLIST",
+                    title="Hash conocido como malicioso",
+                    severity=Severity.CRITICAL,
+                    remediation=Remediation.REVIEW,
+                    detail="Marcado desde el panel (Aprender) tras revisión manual.",
+                    source="learning",
+                )
+            )
+
         if self.yara is not None:
             findings.extend(self.yara.scan(data))
 
