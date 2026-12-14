@@ -24,9 +24,16 @@ for ROLE in site admin; do
   if ! grep -q antivirus360 "$FILE"; then
     cp -a "$FILE" "$FILE.bak-a360"
     printf '\n$templateClass->create_link(%s, %s, true, %s, %s);\n' \
-      "'Antivirus360'" "'/apps/antivirus360'" "'<i class=\"fa fa-shield\"></i>'" "''" >> "$FILE"
+      "'Antivirus360'" "'/apps/antivirus360'" \
+      "'<i class=\"fa fa-shield\" style=\"width:17.5px;margin-right:12.8px;text-align:center;display:inline-block\"></i>'" \
+      "''" >> "$FILE"
   fi
 done
+
+# Blade y las plantillas de menú se compilan en caché: invalidarlas tras actualizar.
+grep -al antivirus360 "$APNSCP_ROOT/storage/framework/cache/"*.php 2>/dev/null | xargs -r rm -f
+find "$APNSCP_ROOT/storage/cache" -name '*.php.bin' \
+  \( -path '*antivirus360*' -o -path '*custom/templates*' \) -delete 2>/dev/null || true
 
 php -l "$APNSCP_ROOT/lib/modules/antivirus360.php"
 php -l "$APNSCP_ROOT/apps/antivirus360/antivirus360.php"
