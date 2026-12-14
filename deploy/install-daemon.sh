@@ -23,6 +23,17 @@ for DIR in php-ast-worker rules; do
   fi
 done
 
+# Dependencias del worker AST: nikic/php-parser no se versiona en el repo.
+if [ -f "$ROOT/php-ast-worker/composer.json" ] \
+   && [ ! -f "$ROOT/php-ast-worker/vendor/autoload.php" ]; then
+  if command -v composer >/dev/null 2>&1; then
+    ( cd "$ROOT/php-ast-worker" \
+      && COMPOSER_ALLOW_SUPERUSER=1 composer install --no-interaction --no-progress )
+  else
+    echo "a360: aviso: falta composer; el worker AST no estará disponible" >&2
+  fi
+fi
+
 if [ ! -x "$VENV/bin/python" ]; then
   python3 -m venv "$VENV"
 fi

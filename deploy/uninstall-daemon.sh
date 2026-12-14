@@ -18,9 +18,13 @@ rm -f /etc/monit.d/antivirus360.conf
 monit reload >/dev/null 2>&1 || true
 rm -f /usr/local/bin/a360 /usr/local/bin/a360-compare /usr/local/bin/a360-healthcheck
 rm -f /.socket/antivirus360/daemon.sock 2>/dev/null || true
+rmdir /.socket/antivirus360 2>/dev/null || true
 
 if [ "$PURGE" -eq 1 ]; then
-  rm -rf "$STATE_DIR"
+  rm -rf "$STATE_DIR" /etc/antivirus360
+  # Reglas de versiones anteriores (WAF y Fail2ban).
+  rm -f /etc/httpd/modsecurity.d/antivirus360.conf
+  rm -f /etc/fail2ban/filter.d/antivirus360-modsec.conf /etc/fail2ban/jail.d/99-antivirus360.local
   # Nunca borrar el checkout del repo cuando la instalación es el propio repo.
   if [ "$ROOT" != "$SRC" ]; then
     rm -rf "$ROOT"
