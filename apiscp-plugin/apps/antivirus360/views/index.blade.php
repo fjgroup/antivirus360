@@ -5,13 +5,6 @@
     $isAdmin = \UCard::get()->is('admin');
     $status = $Page->getStatus();
     $incidents = $Page->getIncidents();
-    $selectedRun = (string) ($_GET['run'] ?? '');
-    if ($selectedRun !== '') {
-        $incidents = array_values(array_filter(
-            $incidents,
-            static fn ($item) => (string) ($item['run_id'] ?? '') === $selectedRun
-        ));
-    }
     $vault = $Page->getVaultEntries();
     $whitelist = $isAdmin ? [] : $Page->getWhitelist();
     $watchdog = is_array($status['watchdog'] ?? null) ? $status['watchdog'] : [];
@@ -257,12 +250,6 @@
     @endif
 </div>
 @endforeach
-@if ($selectedRun !== '')
-    <div class="alert alert-info small d-flex justify-content-between align-items-center mt-3 mb-0">
-        <span>Mostrando incidentes de la ejecución <code>{{ $selectedRun }}</code>.</span>
-        <a href="{{ \Template_Engine::app('antivirus360') }}" class="btn btn-sm btn-outline-secondary">Quitar filtro</a>
-    </div>
-@endif
 
 <div class="card mt-3">
     <div class="card-header d-flex justify-content-between align-items-center">
@@ -467,6 +454,47 @@
                 </table>
             </div>
 
+            @if ($verification['run_id'] !== '' && !empty($verification['rows']))
+                <h6 class="mt-3 mb-2">Detalle de la ejecución <code>{{ $verification['run_id'] }}</code></h6>
+                <div class="table-responsive">
+                    <table class="table table-sm mb-0">
+                        <thead>
+                            <tr>
+                                <th>Archivo</th><th>Antivirus360</th><th>ClamAV</th>
+                                <th>Reglas A360</th><th>Detalle ClamAV</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                        @foreach ($verification['rows'] as $row)
+                            @continue(empty($row['antivirus360']) && empty($row['clamav']))
+                            <tr class="{{ !empty($row['clamav']) && empty($row['antivirus360']) ? 'table-warning' : '' }}">
+                                <td class="text-break"><code>{{ $row['path'] }}</code></td>
+                                <td>
+                                    @if (!empty($row['antivirus360']))
+                                        <span class="badge badge-danger">detecta</span>
+                                    @else
+                                        <span class="badge badge-light" style="color:#212529;border:1px solid #dee2e6;">no</span>
+                                    @endif
+                                </td>
+                                <td>
+                                    @if (!empty($row['clamav']))
+                                        <span class="badge badge-warning">detecta</span>
+                                    @else
+                                        <span class="badge badge-light" style="color:#212529;border:1px solid #dee2e6;">no</span>
+                                    @endif
+                                </td>
+                                <td class="small">{{ implode(', ', (array) ($row['our_rules'] ?? [])) ?: '-' }}</td>
+                                <td class="small">{{ $row['clamav_detail'] ?: '-' }}</td>
+                            </tr>
+                        @endforeach
+                        </tbody>
+                    </table>
+                </div>
+                <p class="small text-muted mt-2 mb-0">
+                    Instantánea guardada de esa ejecución; solo se listan archivos detectados
+                    por algún motor.
+                </p>
+            @endif
         @endif
 
         @if (!empty($learned))
