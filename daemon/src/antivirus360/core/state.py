@@ -44,6 +44,7 @@ CREATE INDEX IF NOT EXISTS idx_whitelist_site ON whitelist(site, path);
 CREATE TABLE IF NOT EXISTS hash_blacklist (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     sha256 TEXT NOT NULL UNIQUE,
+    size INTEGER NOT NULL DEFAULT 0,
     path TEXT NOT NULL DEFAULT '',
     note TEXT NOT NULL DEFAULT '',
     created_at REAL NOT NULL
@@ -63,6 +64,14 @@ class StateStore:
             self._connection.execute("PRAGMA journal_mode=WAL")
             self._connection.execute("PRAGMA synchronous=NORMAL")
             self._connection.executescript(SCHEMA)
+            # Migración: la tabla hash_blacklist añadió 'size' después.
+            columns = {
+                row[1] for row in self._connection.execute("PRAGMA table_info(hash_blacklist)")
+            }
+            if "size" not in columns:
+                self._connection.execute(
+                    "ALTER TABLE hash_blacklist ADD COLUMN size INTEGER NOT NULL DEFAULT 0"
+                )
             self._connection.commit()
 
     def close(self) -> None:
@@ -148,12 +157,14 @@ class StateStore:
             return int(cursor.rowcount or 0)
 
     # -- hash blacklist (aprendizaje) --------------------------------------
-    def add_hash(self, sha256: str, path: str = "", note: str = "") -> int:
+    def add_hash(self, sha256: str, path: str = "", note: str = "", size: int = 0) -> int:
         with self._lock:
             self._connection.execute(
-                "INSERT INTO hash_blacklist (sha256, path, note, created_at) VALUES (?, ?, ?, ?) "
-                "ON CONFLICT(sha256) DO UPDATE SET path = excluded.path, note = excluded.note",
-                (sha256, path, note, time.time()),
+                "INSERT INTO hash_blacklist (sha256, size, path, note, created_at) "
+                "VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(sha256) DO UPDATE SET size = excluded.size, "
+                "path = excluded.path, note = excluded.note",
+                (sha256, size, path, note, time.time()),
             )
             self._connection.commit()
             row = self._connection.execute(
@@ -178,6 +189,13 @@ class StateStore:
     def hashes(self) -> set[str]:
         rows = self._connection.execute("SELECT sha256 FROM hash_blacklist").fetchall()
         return {row["sha256"] for row in rows}
+
+    def hash_sizes(self) -> set[int]:
+        """Tamaños aprendidos: pre-filtro barato antes de leer un archivo saltado."""
+        rows = self._connection.execute(
+            "SELECT DISTINCT size FROM hash_blacklist WHERE size > 0"
+        ).fetchall()
+        return {int(row["size"]) for row in rows}
 
     # -- whitelist ---------------------------------------------------------
     def add_whitelist(

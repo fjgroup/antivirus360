@@ -35,8 +35,10 @@ class ScannerConfig:
     excluded_dirs: tuple[str, ...] = DEFAULT_EXCLUDED_DIRS
     exclude_globs: tuple[str, ...] = field(default_factory=tuple)
     virtual_root: Path = Path("/home/virtual")
-    # Hashes marcados como maliciosos desde el panel (botón Aprender).
+    # Hashes marcados como maliciosos desde el panel (botón Aprender) y sus
+    # tamaños, para comprobarlos incluso en archivos que el filtro saltaría.
     hash_blacklist: frozenset[str] = frozenset()
+    hash_blacklist_sizes: frozenset[int] = frozenset()
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ScannerConfig":
@@ -51,7 +53,7 @@ class ScannerConfig:
                 value = Severity.parse(value)
             elif key in {"excluded_dirs", "exclude_globs"}:
                 value = tuple(value)
-            elif key == "hash_blacklist":
+            elif key in {"hash_blacklist", "hash_blacklist_sizes"}:
                 value = frozenset(value)
             clean[key] = value
         return cls(**clean)

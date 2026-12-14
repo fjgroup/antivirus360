@@ -98,3 +98,17 @@ def test_hash_blacklist_marks_file(tmp_path: Path) -> None:
     with Scanner(config) as scanner:
         result = scanner.scan_file(target)
     assert any(finding.rule_id == "A360-HASH-BLACKLIST" for finding in result.findings)
+
+def test_hash_blacklist_checks_skipped_extension(tmp_path: Path) -> None:
+    target = tmp_path / "sample.txt"
+    target.write_text("contenido de prueba", encoding="utf-8")
+    digest = hashlib.sha256(target.read_bytes()).hexdigest()
+    config = ScannerConfig(
+        enable_yara=False,
+        enable_php_ast=False,
+        hash_blacklist=frozenset({digest}),
+        hash_blacklist_sizes=frozenset({target.stat().st_size}),
+    )
+    with Scanner(config) as scanner:
+        result = scanner.scan_file(target)
+    assert any(finding.rule_id == "A360-HASH-BLACKLIST" for finding in result.findings)

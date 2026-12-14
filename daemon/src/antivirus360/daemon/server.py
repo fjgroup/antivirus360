@@ -351,6 +351,7 @@ class Daemon:
 
     def _refresh_hash_blacklist(self) -> None:
         self.scanner.config.hash_blacklist = frozenset(self.state.hashes())
+        self.scanner.config.hash_blacklist_sizes = frozenset(self.state.hash_sizes())
 
     def _learn_hash(self, relative: Any) -> dict[str, Any]:
         """Marca el hash de una muestra del corpus para que A360 la reconozca."""
@@ -360,8 +361,9 @@ class Daemon:
         target = (root / relative).resolve()
         if not target.is_relative_to(root) or not target.is_file():
             return {"ok": False, "error": "ruta fuera del corpus"}
-        digest = hashlib.sha256(target.read_bytes()).hexdigest()
-        row_id = self.state.add_hash(digest, path=str(target))
+        data = target.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        row_id = self.state.add_hash(digest, path=str(target), size=len(data))
         self._refresh_hash_blacklist()
         return {"ok": True, "data": {"id": row_id, "sha256": digest, "path": str(target)}}
 

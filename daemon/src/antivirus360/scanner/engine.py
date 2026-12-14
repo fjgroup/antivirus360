@@ -98,6 +98,28 @@ class Scanner:
 
     def scan_file(self, path: str | Path) -> FileResult:
         candidate = Path(path)
+        # Un hash aprendido manda sobre el filtro de extensiones: si el tamaño
+        # coincide con una muestra conocida, se lee y compara antes de descartar.
+        if self.config.hash_blacklist and self.config.hash_blacklist_sizes:
+            try:
+                size = candidate.stat().st_size
+            except OSError:
+                size = -1
+            if 0 < size <= self.config.max_file_size and size in self.config.hash_blacklist_sizes:
+                try:
+                    data = candidate.read_bytes()
+                except OSError:
+                    data = b""
+                digest = hashlib.sha256(data).hexdigest()
+                if digest in self.config.hash_blacklist:
+                    return FileResult(
+                        path=str(candidate),
+                        logical_path=self.resolver.resolve(candidate).logical,
+                        size=size,
+                        sha256=digest,
+                        kind="other",
+                        findings=[_hash_finding()],
+                    )
         decision = self.file_filter.decide(candidate)
         if not decision.scan:
             return FileResult(
@@ -130,16 +152,7 @@ class Scanner:
         ast: dict[str, object] | None = None
 
         if digest in self.config.hash_blacklist:
-            findings.append(
-                Finding(
-                    rule_id="A360-HASH-BLACKLIST",
-                    title="Hash conocido como malicioso",
-                    severity=Severity.CRITICAL,
-                    remediation=Remediation.REVIEW,
-                    detail="Marcado desde el panel (Aprender) tras revisión manual.",
-                    source="learning",
-                )
-            )
+            findings.append(_hash_finding())
 
         if self.yara is not None:
             findings.extend(self.yara.scan(data))
@@ -218,6 +231,17 @@ class Scanner:
             fnmatch.fnmatch(posix, pattern) or fnmatch.fnmatch(relative.name, pattern)
             for pattern in self.config.exclude_globs
         )
+
+
+def _hash_finding() -> Finding:
+    return Finding(
+        rule_id="A360-HASH-BLACKLIST",
+        title="Hash conocido como malicioso",
+        severity=Severity.CRITICAL,
+        remediation=Remediation.REVIEW,
+        detail="Marcado desde el panel (Aprender) tras revisión manual.",
+        source="learning",
+    )
 
 
 def default_rules_dir() -> Path | None:
