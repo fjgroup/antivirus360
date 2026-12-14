@@ -31,7 +31,8 @@ for ROLE in site admin; do
 done
 
 # Blade y las plantillas de menú se compilan en caché: invalidarlas tras actualizar.
-grep -al antivirus360 "$APNSCP_ROOT/storage/framework/cache/"*.php 2>/dev/null | xargs -r rm -f
+grep -al antivirus360 "$APNSCP_ROOT/storage/framework/cache/"*.php 2>/dev/null | xargs -r rm -f || true
+grep -al antivirus360 "$APNSCP_ROOT/storage/cache/"*.php 2>/dev/null | xargs -r rm -f || true
 find "$APNSCP_ROOT/storage/cache" -name '*.php.bin' \
   \( -path '*antivirus360*' -o -path '*custom/templates*' \) -delete 2>/dev/null || true
 

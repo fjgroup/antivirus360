@@ -25,6 +25,7 @@ class Antivirus360_Module extends Module_Skeleton
         'whitelist' => PRIVILEGE_SITE,
         'whitelist_remove' => PRIVILEGE_SITE,
         'daemon_status' => PRIVILEGE_ADMIN,
+        'uninstall' => PRIVILEGE_ADMIN,
     ];
 
     /**
@@ -159,6 +160,25 @@ class Antivirus360_Module extends Module_Skeleton
             return error('la lista blanca requiere una cuenta de sitio');
         }
         return $this->daemon('whitelist_remove', ['id' => $id, 'site' => $site]);
+    }
+
+    /**
+     * Programa la desinstalación completa del producto (solo administrador).
+     *
+     * Se ejecuta unos segundos después para que esta petición termine antes de
+     * retirar la app del panel. Los datos (Vault/incidentes) se conservan.
+     */
+    public function uninstall(): bool
+    {
+        $cmd = 'systemd-run --on-active=8 --collect --unit=antivirus360-uninstall '
+            . '--description="Antivirus360 uninstall" /usr/local/bin/a360 uninstall --yes';
+        $proc = \Util_Process::exec($cmd);
+        if (empty($proc['success'])) {
+            $detail = trim((string) ($proc['stderr'] ?? '') . ' ' . (string) ($proc['output'] ?? ''));
+            return error('no se pudo programar la desinstalación: %s', $detail ?: 'error desconocido');
+        }
+        info('Desinstalación programada: el panel y el daemon se retirarán en unos segundos.');
+        return true;
     }
 
     /**

@@ -127,6 +127,20 @@ class Page extends Page_Container
     }
 
     /**
+     * Desinstala Antivirus360 (solo administrador y con confirmación).
+     */
+    public function uninstall()
+    {
+        if (empty($_POST['confirm'])) {
+            error('marca la casilla de confirmación para desinstalar');
+            return $this->index();
+        }
+        // false: el módulo ya dejó el motivo en el buffer de mensajes.
+        \cmd('antivirus360_uninstall');
+        return $this->index();
+    }
+
+    /**
      * Lanza un escaneo del sitio y vuelve al panel con el resultado.
      */
     public function scan()

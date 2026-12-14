@@ -22,7 +22,7 @@ CPUQuota=50%
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=/var/lib/antivirus360 /run/antivirus360 /home/virtual
+ReadWritePaths=/var/lib/antivirus360 /run/antivirus360 /home/virtual /.socket/antivirus360
 ProtectHome=false
 
 [Install]

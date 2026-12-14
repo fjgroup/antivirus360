@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# a360 - comandos cortos de Antivirus360 para Linux.
+# Uso: a360 <comando> [opciones]   (a360 help para la lista)
+set -euo pipefail
+
+if [ -z "${A360_ROOT:-}" ]; then
+  if [ -d /opt/antivirus360/daemon ]; then
+    ROOT=/opt/antivirus360
+  elif [ -d /root/a360/daemon ]; then
+    ROOT=/root/a360
+  else
+    echo "a360: no encuentro la instalación; define A360_ROOT" >&2
+    exit 2
+  fi
+else
+  ROOT=$A360_ROOT
+fi
+SOCKET=${A360_SOCKET:-/.socket/antivirus360/daemon.sock}
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+WORKER="$ROOT/php-ast-worker/bin/worker.php"
+
+py() {
+  ( cd "$ROOT/daemon" && PYTHONPATH="$ROOT/daemon/src${PYTHONPATH:+:$PYTHONPATH}" exec .venv/bin/python -m antivirus360 "$@" )
+}
+
+with_worker() {
+  # Añade el worker PHP AST solo si el usuario no indicó uno.
+  if [[ " $* " == *" --php-worker "* ]] || [ ! -x "$WORKER" ]; then
+    printf '%s\n' "$@"
+    return 0
+  fi
+  printf '%s\n' "$@" --php-worker "$WORKER"
+}
+
+usage() {
+  cat <<'EOF'
+a360 - Antivirus360
+
+Uso: a360 <comando> [opciones]
+
+  status                 estado del daemon (versión, uptime, watchdog)
+  health                 comprueba que el daemon responde (Monit/Argos)
+  scan [ruta...]         escanea archivos o directorios (solo lectura)
+  scan --all-sites       escanea el webroot de todos los sitios ApisCP
+  compare [corpus]       compara detecciones con ClamAV sobre un corpus etiquetado
+  clean <ruta> [--apply] planifica/aplica la limpieza quirúrgica (Vault)
+  vault [--site siteN]   lista las copias del Vault
+  restore <incidente>    restaura un archivo desde el Vault
+  watch <ruta>           vigilancia en tiempo real (fanotify)
+  db <ruta>              escanea bases de datos de sitios
+  cms <ruta>             verifica integridad de WordPress
+  capabilities           motores disponibles (YARA, PHP AST...)
+  install                instala/actualiza daemon + panel
+  uninstall [--purge]    desinstala (conserva datos salvo --purge)
+EOF
+}
+
+cmd=${1:-help}
+[ $# -gt 0 ] && shift
+case "$cmd" in
+  status)       py daemon status --socket "$SOCKET" "$@" ;;
+  health)       "$HERE/a360-healthcheck" "$SOCKET" ;;
+  scan)         mapfile -t args < <(with_worker "$@"); py scan "${args[@]}" ;;
+  compare)      "$HERE/a360-compare" "$@" ;;
+  clean)        mapfile -t args < <(with_worker "$@"); py clean "${args[@]}" ;;
+  vault)        py vault "$@" ;;
+  restore)      py restore "$@" ;;
+  watch)        mapfile -t args < <(with_worker "$@"); py watch "${args[@]}" ;;
+  db)           py db "$@" ;;
+  cms)          py cms "$@" ;;
+  capabilities) py capabilities "$@" ;;
+  install)      "$ROOT/deploy/install.sh" "$@" ;;
+  uninstall)    "$ROOT/deploy/uninstall.sh" "$@" ;;
+  help|-h|--help) usage ;;
+  *) echo "a360: comando desconocido: $cmd (prueba 'a360 help')" >&2; exit 2 ;;
+esac

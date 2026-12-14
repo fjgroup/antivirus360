@@ -269,4 +269,32 @@
     @endif
 </div>
 @endif
+
+@if ($isAdmin)
+<div class="card mt-3 border-danger">
+    <div class="card-header text-danger">
+        <i class="fa fa-trash"></i> Desinstalar Antivirus360
+    </div>
+    <div class="card-body">
+        <p class="small mb-2">
+            Se detendrá el daemon y se retirarán la app y el módulo del panel.
+            Los datos (Vault e incidentes) se conservan; para borrarlos usa
+            <code>a360 uninstall --purge</code> desde la terminal.
+        </p>
+        <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/uninstall"
+              onsubmit="return confirm('¿Desinstalar Antivirus360?');">
+            <input type="hidden" name="_token" value="{{ $csrf }}">
+            <div class="form-check mb-2">
+                <input class="form-check-input" type="checkbox" name="confirm" value="1" id="a360-confirm" required>
+                <label class="form-check-label small" for="a360-confirm">
+                    Confirmo que quiero desinstalar Antivirus360
+                </label>
+            </div>
+            <button type="submit" class="btn btn-sm btn-danger">
+                <i class="fa fa-trash"></i> Desinstalar
+            </button>
+        </form>
+    </div>
+</div>
+@endif
 @endsection
