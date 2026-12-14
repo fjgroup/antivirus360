@@ -183,9 +183,15 @@ def _score(metrics: Metrics, really_infected: bool, detected: bool) -> None:
 
 
 def _clamav_scan(path: Path, clamscan: str, timeout: float) -> tuple[bool, str]:
+    args = [clamscan, "--no-summary", "--stdout"]
+    # clamd no puede leer rutas bajo directorios privados (p. ej. /var/lib/antivirus360):
+    # con --stream el cliente envía el contenido por el socket.
+    if Path(clamscan).name.startswith("clamdscan"):
+        args.append("--stream")
+    args.append(str(path))
     try:
         process = subprocess.run(
-            [clamscan, "--no-summary", "--stdout", str(path)],
+            args,
             capture_output=True,
             text=True,
             timeout=timeout,

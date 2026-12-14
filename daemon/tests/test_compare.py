@@ -46,6 +46,28 @@ def test_compare_metrics_and_render(tmp_path: Path, monkeypatch) -> None:
     assert "Paridad: SÍ" in text
 
 
+def test_clamav_scan_streams_with_clamdscan(tmp_path: Path, monkeypatch) -> None:
+    from antivirus360.compare import _clamav_scan
+
+    calls = []
+
+    class Proc:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_run(args, **kwargs):
+        calls.append(args)
+        return Proc()
+
+    monkeypatch.setattr("antivirus360.compare.subprocess.run", fake_run)
+    target = tmp_path / "sample.php"
+    _clamav_scan(target, "clamdscan", 5)
+    assert "--stream" in calls[0]
+    _clamav_scan(target, "clamscan", 5)
+    assert "--stream" not in calls[1]
+
+
 def test_compare_requires_labeled_dirs(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         compare_corpus(tmp_path, ScannerConfig(enable_yara=False, enable_php_ast=False))
