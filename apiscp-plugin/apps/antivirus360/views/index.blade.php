@@ -415,30 +415,58 @@
 
             @php
                 $rows = is_array($report['rows'] ?? null) ? $report['rows'] : [];
-                $onlyClam = array_values(array_filter($rows, static fn ($r) => !empty($r['clamav']) && empty($r['antivirus360'])));
-                $onlyOurs = array_values(array_filter($rows, static fn ($r) => !empty($r['antivirus360']) && empty($r['clamav'])));
+                $both = count(array_filter($rows, static fn ($r) => !empty($r['antivirus360']) && !empty($r['clamav'])));
+                $onlyOurs = count(array_filter($rows, static fn ($r) => !empty($r['antivirus360']) && empty($r['clamav'])));
+                $onlyClam = count(array_filter($rows, static fn ($r) => !empty($r['clamav']) && empty($r['antivirus360'])));
+                $neither = count($rows) - $both - $onlyOurs - $onlyClam;
             @endphp
             <div class="mt-3">
-                <h6 class="mb-2">Diferencias por archivo</h6>
-                @if (!$onlyClam && !$onlyOurs)
-                    <p class="small text-success mb-0">Ambos motores coinciden en todos los archivos del corpus.</p>
-                @else
-                    <div class="table-responsive">
-                        <table class="table table-sm mb-0">
-                            <thead>
-                                <tr><th>Archivo</th><th>Motor</th><th>Detalle</th><th></th></tr>
-                            </thead>
-                            <tbody>
-                            @foreach ($onlyClam as $row)
-                                @php
-                                    $rowHash = (string) ($row['sha256'] ?? '');
-                                    $isLearned = $rowHash !== '' && in_array($rowHash, $learnedHashes, true);
-                                @endphp
-                                <tr>
-                                    <td class="text-break"><code>{{ $compare['corpus'] }}/{{ $row['path'] }}</code></td>
-                                    <td><span class="badge badge-warning">solo ClamAV</span></td>
-                                    <td class="small">{{ $row['clamav_detail'] ?: 'detectado por ClamAV' }}</td>
-                                    <td class="text-right">
+                <h6 class="mb-2">Comparación por archivo</h6>
+                <div class="mb-2">
+                    <span class="badge badge-success">Ambos detectan: {{ $both }}</span>
+                    <span class="badge badge-info">Solo Antivirus360: {{ $onlyOurs }}</span>
+                    <span class="badge badge-warning">Solo ClamAV: {{ $onlyClam }}</span>
+                    <span class="badge badge-secondary">Ninguno: {{ $neither }}</span>
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-sm mb-0">
+                        <thead>
+                            <tr>
+                                <th>Archivo</th>
+                                <th>Etiqueta</th>
+                                <th>Antivirus360</th>
+                                <th>ClamAV</th>
+                                <th>Reglas A360</th>
+                                <th></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                        @foreach ($rows as $row)
+                            @php
+                                $rowHash = (string) ($row['sha256'] ?? '');
+                                $isLearned = $rowHash !== '' && in_array($rowHash, $learnedHashes, true);
+                                $isClamOnly = !empty($row['clamav']) && empty($row['antivirus360']);
+                            @endphp
+                            <tr>
+                                <td class="text-break"><code>{{ $compare['corpus'] }}/{{ $row['path'] }}</code></td>
+                                <td>{{ $row['label'] ?? '-' }}</td>
+                                <td>
+                                    @if (!empty($row['antivirus360']))
+                                        <span class="badge badge-danger">detecta</span>
+                                    @else
+                                        <span class="badge badge-light" style="color:#212529;border:1px solid #dee2e6;">no</span>
+                                    @endif
+                                </td>
+                                <td>
+                                    @if (!empty($row['clamav']))
+                                        <span class="badge badge-warning">detecta</span>
+                                    @else
+                                        <span class="badge badge-light" style="color:#212529;border:1px solid #dee2e6;">no</span>
+                                    @endif
+                                </td>
+                                <td class="small">{{ implode(', ', (array) ($row['our_rules'] ?? [])) ?: '-' }}</td>
+                                <td class="text-right">
+                                    @if ($isClamOnly)
                                         @if ($isLearned)
                                             <span class="badge badge-success">aprendido</span>
                                         @else
@@ -451,25 +479,17 @@
                                                 </button>
                                             </form>
                                         @endif
-                                    </td>
-                                </tr>
-                            @endforeach
-                            @foreach ($onlyOurs as $row)
-                                <tr>
-                                    <td class="text-break"><code>{{ $compare['corpus'] }}/{{ $row['path'] }}</code></td>
-                                    <td><span class="badge badge-info">solo Antivirus360</span></td>
-                                    <td class="small">{{ implode(', ', (array) ($row['our_rules'] ?? [])) }}</td>
-                                    <td></td>
-                                </tr>
-                            @endforeach
-                            </tbody>
-                        </table>
-                    </div>
-                    <p class="small text-muted mt-2 mb-0">
-                        Revisa los archivos “solo ClamAV” antes de pulsar <em>Aprender</em>:
-                        el hash quedará marcado como malicioso para Antivirus360.
-                    </p>
-                @endif
+                                    @endif
+                                </td>
+                            </tr>
+                        @endforeach
+                        </tbody>
+                    </table>
+                </div>
+                <p class="small text-muted mt-2 mb-0">
+                    Etiqueta = ground truth del corpus (infectado/limpio). Las métricas de arriba
+                    solo tienen sentido con ese etiquetado; esta tabla compara lo que detecta cada motor.
+                </p>
             </div>
         @endif
 
