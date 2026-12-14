@@ -195,6 +195,15 @@
                                         <i class="fa fa-folder-open"></i>
                                     </a>
                                 @endif
+                                @if ($isAdmin && !empty($incident['site']))
+                                    <form method="POST" action="{{ \Template_Engine::app('nexus') }}" class="d-inline mb-0">
+                                        <input type="hidden" name="hijack" value="{{ $incident['site'] }}">
+                                        <button type="submit" class="btn btn-link btn-sm p-0 ml-1 align-baseline"
+                                                title="Entrar a la cuenta {{ $incident['site'] }} para revisar el archivo">
+                                            <i class="fa fa-sign-in"></i>
+                                        </button>
+                                    </form>
+                                @endif
                             </td>
                             <td>{{ $actionLabels[$incident['action'] ?? ''] ?? ($incident['action'] ?? '') }}</td>
                             <td><span class="badge badge-{{ $badge }}" @if ($badge === 'light') style="color: #212529; background: #f8f9fa; border: 1px solid #dee2e6;" @endif>{{ $severity }}</span></td>
