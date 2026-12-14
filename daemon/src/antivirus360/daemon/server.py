@@ -132,10 +132,13 @@ class Daemon:
                 report = self.scanner.scan(Path(path))
                 self._apply_whitelist(report)
                 self._record_report_incidents(report, site)
+                clamav = self._scan_with_clamav(report, site)
             finally:
                 if site:
                     self._release_scan(site)
-            return {"ok": True, "data": report.to_dict()}
+            payload = report.to_dict()
+            payload["clamav"] = clamav
+            return {"ok": True, "data": payload}
         if command == "clean":
             path = request.get("path")
             if not isinstance(path, str) or not path:
@@ -413,6 +416,29 @@ class Daemon:
             if truncated:
                 break
         run_id = self.state.add_comparison("sitios", rows)
+        for row in rows:
+            if row["antivirus360"]:
+                self.state.record_incident(
+                    path=row["path"],
+                    action=row.get("action", "review"),
+                    severity=row.get("severity", "high"),
+                    rule_ids=row["our_rules"],
+                    site=row["site"],
+                    engine="a360",
+                    sha256=row["sha256"],
+                    run_id=run_id,
+                )
+            if row["clamav"]:
+                self.state.record_incident(
+                    path=row["path"],
+                    action="review",
+                    severity="high",
+                    rule_ids=_clamav_rule_ids(row["clamav_detail"]),
+                    site=row["site"],
+                    engine="clamav",
+                    sha256=row["sha256"],
+                    run_id=run_id,
+                )
         both = sum(1 for row in rows if row["antivirus360"] and row["clamav"])
         only_a360 = sum(1 for row in rows if row["antivirus360"] and not row["clamav"])
         only_clamav = sum(1 for row in rows if not row["antivirus360"] and row["clamav"])
@@ -425,6 +451,8 @@ class Daemon:
                 "both": both,
                 "only_a360": only_a360,
                 "only_clamav": only_clamav,
+                "a360_hits": both + only_a360,
+                "clamav_hits": both + only_clamav,
             },
         }
 
@@ -541,7 +569,9 @@ class Daemon:
             self._record_report_incidents(remaining, site)
         return {"ok": True, "data": {"applied": applied, "skipped": skipped, "errors": errors}}
 
-    def _record_report_incidents(self, report: Any, site: str) -> None:
+    def _record_report_incidents(
+        self, report: Any, site: str, *, engine: str = "a360", run_id: str = ""
+    ) -> None:
         """Guarda como incidentes las detecciones de un escaneo bajo demanda."""
         for result in report.results:
             if not result.findings:
@@ -552,7 +582,32 @@ class Daemon:
                 severity=result.max_severity.value,
                 rule_ids=[finding.rule_id for finding in result.findings],
                 site=site,
+                engine=engine,
+                sha256=result.sha256,
+                run_id=run_id,
             )
+
+    def _scan_with_clamav(self, report: Any, site: str) -> dict[str, Any]:
+        """Pasa ClamAV por los mismos archivos y registra sus detecciones."""
+        hits: list[dict[str, Any]] = []
+        for result in report.results[:MAX_COMPARE_FILES]:
+            if result.error:
+                continue
+            detected, detail = clamav_scan(Path(result.path), "clamdscan", 120.0)
+            if not detected:
+                continue
+            rule_ids = _clamav_rule_ids(detail)
+            self.state.record_incident(
+                path=str(result.path),
+                action="review",
+                severity="high",
+                rule_ids=rule_ids,
+                site=site,
+                engine="clamav",
+                sha256=result.sha256,
+            )
+            hits.append({"path": str(result.path), "detail": detail, "rule_ids": rule_ids})
+        return {"hits": len(hits), "files": hits}
 
     # -- server ------------------------------------------------------------
     async def serve(self) -> None:
@@ -639,6 +694,13 @@ def run_daemon(config: DaemonConfig, scanner: Scanner) -> None:
 async def _send(writer: asyncio.StreamWriter, response: dict[str, Any]) -> None:
     writer.write(json.dumps(response, ensure_ascii=False).encode("utf-8") + b"\n")
     await writer.drain()
+
+
+def _clamav_rule_ids(detail: str) -> list[str]:
+    if " FOUND" in detail:
+        signature = detail.rsplit(": ", 1)[-1].replace(" FOUND", "").strip()
+        return [f"CLAMAV:{signature}"]
+    return ["CLAMAV:detectado"]
 
 
 def _path_uid(path: Path) -> int | None:

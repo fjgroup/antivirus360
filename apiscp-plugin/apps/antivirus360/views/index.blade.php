@@ -108,15 +108,29 @@
     </div>
 @endif
 
-<div class="card">
+@php
+    $a360Incidents = array_values(array_filter($incidents, static fn ($item) => ($item['engine'] ?? 'a360') === 'a360'));
+    $clamIncidents = array_values(array_filter($incidents, static fn ($item) => ($item['engine'] ?? '') === 'clamav'));
+    $incidentGroups = $isAdmin
+        ? [['title' => 'Últimos incidentes', 'hint' => 'Todas las cuentas', 'items' => $incidents, 'engine' => 'all']]
+        : [
+            ['title' => 'Detecciones Antivirus360', 'hint' => 'Solo se analiza la carpeta de tu cuenta', 'items' => $a360Incidents, 'engine' => 'a360'],
+            ['title' => 'Detecciones ClamAV', 'hint' => 'Informativo: lo revisa el administrador', 'items' => $clamIncidents, 'engine' => 'clamav'],
+        ];
+@endphp
+@foreach ($incidentGroups as $group)
+<div class="card{{ $loop->first ? '' : ' mt-3' }}">
     <div class="card-header d-flex justify-content-between align-items-center">
-        <span><i class="fa fa-history"></i> Últimos incidentes</span>
-        <span class="small text-muted">{{ $isAdmin ? 'Todas las cuentas' : 'Solo se analiza la carpeta de tu cuenta' }}</span>
+        <span>
+            <i class="fa {{ $group['engine'] === 'clamav' ? 'fa-bug' : 'fa-history' }}"></i>
+            {{ $group['title'] }}
+        </span>
+        <span class="small text-muted">{{ $group['hint'] }}</span>
     </div>
-    @if (empty($incidents))
-        <div class="card-body text-center text-muted py-5">
-            <i class="fa fa-shield fa-3x mb-3 text-success"></i>
-            <p class="mb-0">Sin incidentes registrados.</p>
+    @if (empty($group['items']))
+        <div class="card-body text-center text-muted py-4">
+            <i class="fa fa-shield fa-2x mb-2 {{ $group['engine'] === 'clamav' ? 'text-warning' : 'text-success' }}"></i>
+            <p class="mb-0">{{ $group['engine'] === 'clamav' ? 'ClamAV no ha detectado nada.' : 'Sin incidentes registrados.' }}</p>
         </div>
     @else
         <div class="table-responsive">
@@ -126,6 +140,7 @@
                         <th>Fecha</th>
                         @if ($isAdmin)
                             <th>Sitio</th>
+                            <th>Motor</th>
                         @endif
                         <th>Ruta</th>
                         <th>Acción</th>
@@ -135,7 +150,7 @@
                     </tr>
                 </thead>
                 <tbody>
-                    @foreach ($incidents as $incident)
+                    @foreach ($group['items'] as $incident)
                         @php
                             $severity = $incident['severity'] ?? 'info';
                             $badge = match ($severity) {
@@ -145,16 +160,22 @@
                                 'low' => 'secondary',
                                 default => 'light',
                             };
+                            $engine = $incident['engine'] ?? 'a360';
+                            $physicalPath = (string) ($incident['path'] ?? '');
+                            $incidentFileUrl = $fileManagerUrl($physicalPath);
+                            $incidentHash = (string) ($incident['sha256'] ?? '');
+                            $incidentLearned = $incidentHash !== '' && in_array($incidentHash, $learnedHashes, true);
                         @endphp
                         <tr>
                             <td class="text-nowrap">{{ date('Y-m-d H:i', (int) ($incident['created_at'] ?? 0)) }}</td>
                             @if ($isAdmin)
                                 <td class="text-nowrap">{{ $incident['site'] ?: '-' }}</td>
+                                <td>
+                                    <span class="badge badge-{{ $engine === 'clamav' ? 'warning' : 'danger' }}">
+                                        {{ $engine === 'clamav' ? 'ClamAV' : 'A360' }}
+                                    </span>
+                                </td>
                             @endif
-                            @php
-                                $physicalPath = (string) ($incident['path'] ?? '');
-                                $incidentFileUrl = $fileManagerUrl($physicalPath);
-                            @endphp
                             <td class="text-break">
                                 {{ $physicalPath }}
                                 @if ($incidentFileUrl)
@@ -176,24 +197,38 @@
                                 @endforelse
                             </td>
                             <td class="text-nowrap">
-                                @if (in_array($incident['action'] ?? '', ['surgical', 'restore_cms'], true))
-                                    <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/clean" class="mb-1"
-                                          onsubmit="return confirm('¿Limpiar el código malicioso de este archivo? Se guardará una copia en el Vault por si algo se rompe.');">
-                                        <input type="hidden" name="_token" value="{{ $csrf }}">
-                                        <input type="hidden" name="id" value="{{ (int) ($incident['id'] ?? 0) }}">
-                                        <button type="submit" class="btn btn-sm btn-outline-warning" title="Extirpar solo el código malicioso detectado (copia previa en el Vault)">
-                                            <i class="fa fa-scissors"></i> Limpiar
-                                        </button>
-                                    </form>
-                                @endif
-                                @if (!$isAdmin)
-                                    <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/whitelist" class="mb-0">
-                                        <input type="hidden" name="_token" value="{{ $csrf }}">
-                                        <input type="hidden" name="id" value="{{ (int) ($incident['id'] ?? 0) }}">
-                                        <button type="submit" class="btn btn-sm btn-outline-secondary" title="Aprobar este archivo (ruta + contenido): no volver a alertar">
-                                            <i class="fa fa-check-circle"></i> Aprobar
-                                        </button>
-                                    </form>
+                                @if ($engine === 'a360')
+                                    @if (in_array($incident['action'] ?? '', ['surgical', 'restore_cms'], true))
+                                        <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/clean" class="mb-1"
+                                              onsubmit="return confirm('¿Limpiar el código malicioso de este archivo? Se guardará una copia en el Vault por si algo se rompe.');">
+                                            <input type="hidden" name="_token" value="{{ $csrf }}">
+                                            <input type="hidden" name="id" value="{{ (int) ($incident['id'] ?? 0) }}">
+                                            <button type="submit" class="btn btn-sm btn-outline-warning" title="Extirpar solo el código malicioso detectado (copia previa en el Vault)">
+                                                <i class="fa fa-scissors"></i> Limpiar
+                                            </button>
+                                        </form>
+                                    @endif
+                                    @if (!$isAdmin)
+                                        <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/whitelist" class="mb-0">
+                                            <input type="hidden" name="_token" value="{{ $csrf }}">
+                                            <input type="hidden" name="id" value="{{ (int) ($incident['id'] ?? 0) }}">
+                                            <button type="submit" class="btn btn-sm btn-outline-secondary" title="Aprobar este archivo (ruta + contenido): no volver a alertar">
+                                                <i class="fa fa-check-circle"></i> Aprobar
+                                            </button>
+                                        </form>
+                                    @endif
+                                @elseif ($isAdmin)
+                                    @if ($incidentLearned)
+                                        <span class="badge badge-success">aprendido</span>
+                                    @elseif ($incidentHash !== '')
+                                        <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/learn" class="mb-0">
+                                            <input type="hidden" name="_token" value="{{ $csrf }}">
+                                            <input type="hidden" name="path" value="{{ $physicalPath }}">
+                                            <button type="submit" class="btn btn-sm btn-outline-primary" title="Que Antivirus360 reconozca este archivo por su hash">
+                                                <i class="fa fa-graduation-cap"></i> Aprender
+                                            </button>
+                                        </form>
+                                    @endif
                                 @endif
                             </td>
                         </tr>
@@ -203,6 +238,7 @@
         </div>
     @endif
 </div>
+@endforeach
 
 @if (!$isAdmin)
 <div class="card mt-3">
@@ -349,7 +385,7 @@
         <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/verify" class="mb-0">
             <input type="hidden" name="_token" value="{{ $csrf }}">
             <button type="submit" class="btn btn-sm btn-outline-primary">
-                <i class="fa fa-play"></i> Verificar ahora
+                <i class="fa fa-play"></i> Analizar ahora
             </button>
         </form>
     </div>
@@ -369,7 +405,7 @@
 
         @if (empty($verification['runs']))
             <div class="alert alert-info mb-0 small">
-                Sin verificaciones en ese rango. Pulsa <em>Verificar ahora</em> para analizar
+                Sin análisis en ese rango. Pulsa <em>Analizar ahora</em> para revisar
                 los sitios con ambos motores.
             </div>
         @else
@@ -377,7 +413,7 @@
                 <table class="table table-sm mb-0">
                     <thead>
                         <tr>
-                            <th>Fecha (local)</th><th>Archivos</th><th>Ambos</th>
+                            <th>Fecha (local)</th><th>Analizados</th><th>Ambos</th>
                             <th>Solo A360</th><th>Solo ClamAV</th><th></th>
                         </tr>
                     </thead>
@@ -401,77 +437,6 @@
                 </table>
             </div>
 
-            <div class="table-responsive">
-                <table class="table table-sm mb-0">
-                    <thead>
-                        <tr>
-                            <th>Sitio</th><th>Archivo</th><th>Antivirus360</th>
-                            <th>ClamAV</th><th>Reglas A360</th><th></th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                    @foreach ($verification['rows'] as $row)
-                        @php
-                            $rowPath = (string) ($row['path'] ?? '');
-                            $rowUrl = $fileManagerUrl($rowPath);
-                            $rowHash = (string) ($row['sha256'] ?? '');
-                            $isLearned = $rowHash !== '' && in_array($rowHash, $learnedHashes, true);
-                            $isClamOnly = !empty($row['clamav']) && empty($row['antivirus360']);
-                            $isCleanBoth = empty($row['antivirus360']) && empty($row['clamav']);
-                        @endphp
-                        @continue($isCleanBoth)
-                        <tr class="{{ $isClamOnly ? 'table-warning' : '' }}">
-                            <td class="text-nowrap">{{ $row['site'] ?? '-' }}</td>
-                            <td class="text-break">
-                                {{ $rowPath }}
-                                @if ($rowUrl)
-                                    <a href="{{ $rowUrl }}" target="_blank" rel="noopener" class="ml-1"
-                                       title="Abrir en el gestor de archivos">
-                                        <i class="fa fa-folder-open"></i>
-                                    </a>
-                                @endif
-                            </td>
-                            <td>
-                                @if (!empty($row['antivirus360']))
-                                    <span class="badge badge-danger">detecta</span>
-                                @else
-                                    <span class="badge badge-light" style="color:#212529;border:1px solid #dee2e6;">no</span>
-                                @endif
-                            </td>
-                            <td>
-                                @if (!empty($row['clamav']))
-                                    <span class="badge badge-warning">detecta</span>
-                                @else
-                                    <span class="badge badge-light" style="color:#212529;border:1px solid #dee2e6;">no</span>
-                                @endif
-                            </td>
-                            <td class="small">{{ implode(', ', (array) ($row['our_rules'] ?? [])) ?: '-' }}</td>
-                            <td class="text-right">
-                                @if ($isClamOnly)
-                                    @if ($isLearned)
-                                        <span class="badge badge-success">aprendido</span>
-                                    @else
-                                        <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/learn" class="mb-0">
-                                            <input type="hidden" name="_token" value="{{ $csrf }}">
-                                            <input type="hidden" name="path" value="{{ $rowPath }}">
-                                            <button type="submit" class="btn btn-sm btn-outline-primary"
-                                                    title="Que Antivirus360 reconozca este archivo por su hash">
-                                                <i class="fa fa-graduation-cap"></i> Aprender
-                                            </button>
-                                        </form>
-                                    @endif
-                                @endif
-                            </td>
-                        </tr>
-                    @endforeach
-                    </tbody>
-                </table>
-            </div>
-            <p class="small text-muted mt-2 mb-0">
-                Solo se muestran archivos detectados por algún motor; los limpios para ambos se omiten.
-                Las filas amarillas son archivos que ClamAV detecta y Antivirus360 no:
-                ábrelos con el icono, revísalos y, si son maliciosos, pulsa <em>Aprender</em>.
-            </p>
         @endif
 
         @if (!empty($learned))

@@ -2,9 +2,19 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from antivirus360.config import ScannerConfig
 from antivirus360.daemon import Daemon, DaemonConfig
 from antivirus360.scanner import Scanner
+
+
+@pytest.fixture(autouse=True)
+def _no_real_clamav(monkeypatch):
+    """Los tests no deben invocar clamdscan del sistema."""
+    monkeypatch.setattr(
+        "antivirus360.daemon.server.clamav_scan", lambda *args, **kwargs: (False, "")
+    )
 
 
 def _daemon(tmp_path: Path) -> Daemon:
@@ -185,6 +195,7 @@ def test_scan_records_and_dedupes_incidents(tmp_path: Path) -> None:
         assert daemon.dispatch({"cmd": "scan", "path": str(target)}, peer_uid=0)["ok"]
         first = daemon.dispatch({"cmd": "incidents", "site": "site1"}, peer_uid=0)["data"]
         assert first and first[0]["path"].endswith("evil.php")
+        assert first[0]["engine"] == "a360"
         assert daemon.dispatch({"cmd": "scan", "path": str(target)}, peer_uid=0)["ok"]
         second = daemon.dispatch({"cmd": "incidents", "site": "site1"}, peer_uid=0)["data"]
         assert len(second) == len(first)
@@ -324,6 +335,8 @@ def test_compare_sites_records_run(tmp_path: Path, monkeypatch) -> None:
         )["data"]
         assert {row["site"] for row in rows} == {"site1"}
         assert all(row["clamav"] for row in rows)
+        incidents = daemon.state.list_incidents(site="site1")
+        assert any(row["engine"] == "clamav" for row in incidents)
     finally:
         daemon.state.close()
 

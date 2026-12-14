@@ -29,9 +29,13 @@ CREATE TABLE IF NOT EXISTS incidents (
     severity TEXT NOT NULL,
     rule_ids TEXT NOT NULL DEFAULT '[]',
     incident_uuid TEXT,
+    engine TEXT NOT NULL DEFAULT 'a360',
+    sha256 TEXT NOT NULL DEFAULT '',
+    run_id TEXT NOT NULL DEFAULT '',
     created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_incidents_site ON incidents(site, created_at);
+CREATE INDEX IF NOT EXISTS idx_incidents_engine ON incidents(engine, created_at);
 CREATE TABLE IF NOT EXISTS whitelist (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     site TEXT NOT NULL DEFAULT '',
@@ -88,6 +92,20 @@ class StateStore:
                 self._connection.execute(
                     "ALTER TABLE hash_blacklist ADD COLUMN size INTEGER NOT NULL DEFAULT 0"
                 )
+            # Migración: incidents ganó motor, hash y ejecución.
+            incident_columns = {
+                row[1] for row in self._connection.execute("PRAGMA table_info(incidents)")
+            }
+            for column, ddl in {
+                "engine": "ALTER TABLE incidents ADD COLUMN engine TEXT NOT NULL DEFAULT 'a360'",
+                "sha256": "ALTER TABLE incidents ADD COLUMN sha256 TEXT NOT NULL DEFAULT ''",
+                "run_id": "ALTER TABLE incidents ADD COLUMN run_id TEXT NOT NULL DEFAULT ''",
+            }.items():
+                if column not in incident_columns:
+                    self._connection.execute(ddl)
+            self._connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_incidents_engine ON incidents(engine, created_at)"
+            )
             self._connection.commit()
 
     def close(self) -> None:
@@ -135,13 +153,17 @@ class StateStore:
         rule_ids: list[str],
         site: str = "",
         incident_uuid: str | None = None,
+        engine: str = "a360",
+        sha256: str = "",
+        run_id: str = "",
     ) -> int:
-        """Registra un incidente; si ya existe uno idéntico (sitio+ruta+reglas) lo actualiza."""
+        """Registra un incidente; si ya existe uno idéntico (sitio+ruta+motor+reglas) lo actualiza."""
         normalized = sorted(rule_ids)
         with self._lock:
             rows = self._connection.execute(
-                "SELECT id, rule_ids FROM incidents WHERE site = ? AND path = ? ORDER BY id DESC",
-                (site, path),
+                "SELECT id, rule_ids FROM incidents "
+                "WHERE site = ? AND path = ? AND engine = ? ORDER BY id DESC",
+                (site, path, engine),
             ).fetchall()
             for row in rows:
                 try:
@@ -150,25 +172,40 @@ class StateStore:
                     continue
                 if sorted(str(rule) for rule in existing) == normalized:
                     self._connection.execute(
-                        "UPDATE incidents SET action = ?, severity = ?, created_at = ? WHERE id = ?",
-                        (action, severity, time.time(), row["id"]),
+                        "UPDATE incidents SET action = ?, severity = ?, sha256 = ?, "
+                        "run_id = ?, created_at = ? WHERE id = ?",
+                        (action, severity, sha256, run_id, time.time(), row["id"]),
                     )
                     self._connection.commit()
                     return int(row["id"])
             cursor = self._connection.execute(
-                "INSERT INTO incidents (site, path, action, severity, rule_ids, incident_uuid, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (site, path, action, severity, json.dumps(rule_ids), incident_uuid, time.time()),
+                "INSERT INTO incidents (site, path, action, severity, rule_ids, incident_uuid, "
+                "engine, sha256, run_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    site,
+                    path,
+                    action,
+                    severity,
+                    json.dumps(rule_ids),
+                    incident_uuid,
+                    engine,
+                    sha256,
+                    run_id,
+                    time.time(),
+                ),
             )
             self._connection.commit()
             return int(cursor.lastrowid or 0)
 
-    def clear_incidents(self, path: str, site: str = "") -> int:
+    def clear_incidents(self, path: str, site: str = "", engine: str | None = None) -> int:
         """Elimina los incidentes de una ruta (tras una limpieza correcta)."""
+        query = "DELETE FROM incidents WHERE path = ? AND site = ?"
+        params: list[Any] = [path, site]
+        if engine is not None:
+            query += " AND engine = ?"
+            params.append(engine)
         with self._lock:
-            cursor = self._connection.execute(
-                "DELETE FROM incidents WHERE path = ? AND site = ?", (path, site)
-            )
+            cursor = self._connection.execute(query, params)
             self._connection.commit()
             return int(cursor.rowcount or 0)
 

@@ -61,6 +61,8 @@ class Row:
     our_rules: list[str] = field(default_factory=list)
     clamav_detail: str = ""
     sha256: str = ""
+    action: str = "review"
+    severity: str = "high"
 
 
 def compare_corpus(
@@ -100,6 +102,8 @@ def compare_corpus(
                         our_rules=sorted({finding.rule_id for finding in decision.findings}),
                         clamav_detail=clam_detail,
                         sha256=decision.sha256,
+                        action=decision.recommended_action.value,
+                        severity=decision.max_severity.value,
                     )
                 )
                 _score(ours, really_infected, our_hit)
@@ -156,6 +160,8 @@ def compare_paths(
                     our_rules=sorted({finding.rule_id for finding in findings}),
                     clamav_detail=clam_detail,
                     sha256=decision.sha256,
+                    action=decision.recommended_action.value,
+                    severity=decision.max_severity.value,
                 )
             )
     both = sum(1 for row in rows if row.antivirus360 and row.clamav)
@@ -173,6 +179,8 @@ def compare_paths(
                 "our_rules": row.our_rules,
                 "clamav_detail": row.clamav_detail,
                 "sha256": row.sha256,
+                "action": row.action,
+                "severity": row.severity,
             }
             for row in rows
         ],

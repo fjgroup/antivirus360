@@ -233,11 +233,11 @@ class Page extends Page_Container
             error('No se pudo verificar: %s', $result['error']);
         } elseif (is_array($result)) {
             info(
-                'Verificación completada: %d archivo(s); ambos %d, solo A360 %d, solo ClamAV %d.',
+                'Análisis completado: %d archivo(s); A360 %d, ClamAV %d (ambos %d).',
                 (int) ($result['files'] ?? 0),
-                (int) ($result['both'] ?? 0),
-                (int) ($result['only_a360'] ?? 0),
-                (int) ($result['only_clamav'] ?? 0)
+                (int) ($result['a360_hits'] ?? 0),
+                (int) ($result['clamav_hits'] ?? 0),
+                (int) ($result['both'] ?? 0)
             );
         }
         return $this->index();
@@ -281,11 +281,13 @@ class Page extends Page_Container
             $files = (int) ($result['files_scanned'] ?? 0);
             $findings = (int) ($result['findings_count'] ?? 0);
             $infected = (int) ($result['infected_files'] ?? 0);
+            $clamav = (int) ($result['clamav']['hits'] ?? 0);
             info(
-                'Escaneo completado: %d archivo(s) revisados, %d detección(es) en %d archivo(s).',
+                'Escaneo completado: %d archivo(s) revisados; A360: %d detección(es) en %d archivo(s); ClamAV: %d detección(es).',
                 $files,
                 $findings,
-                $infected
+                $infected,
+                $clamav
             );
         } elseif (is_array($result) && isset($result['error'])) {
             error('No se pudo completar el escaneo: %s', $result['error']);
