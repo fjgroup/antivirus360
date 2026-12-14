@@ -264,6 +264,29 @@ def test_clean_rejects_path_outside_site_for_non_root(tmp_path: Path) -> None:
         daemon.state.close()
 
 
+def test_compare_status_and_cache(tmp_path: Path, monkeypatch) -> None:
+    corpus = tmp_path / "corpus"
+    (corpus / "infected").mkdir(parents=True)
+    (corpus / "clean").mkdir()
+    monkeypatch.setattr("antivirus360.daemon.server.COMPARE_CORPUS", corpus)
+    daemon = _daemon(tmp_path)
+    try:
+        status = daemon.dispatch({"cmd": "compare_status"}, peer_uid=0)["data"]
+        assert status["corpus_ready"] is True
+        assert status["report"] is None
+        fake = {"corpus": str(corpus), "rows": [], "metrics": {}, "parity": True}
+        monkeypatch.setattr(
+            "antivirus360.daemon.server.compare_corpus", lambda *args, **kwargs: fake
+        )
+        result = daemon.dispatch({"cmd": "compare"}, peer_uid=0)
+        assert result["ok"], result
+        cached = daemon.dispatch({"cmd": "compare_status"}, peer_uid=0)["data"]
+        assert cached["report"] == fake
+        assert cached["generated_at"]
+    finally:
+        daemon.state.close()
+
+
 def test_whitelist_rejects_foreign_site(tmp_path: Path) -> None:
     target = _malicious_site_file(tmp_path)
     daemon = _daemon(tmp_path)

@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import __version__
+from ..compare import compare_corpus
 from ..core import StateStore
 from ..paths import SitePathResolver
 from ..scanner import Scanner
@@ -26,6 +27,7 @@ from ..vault import Vault, VaultError, apply_removal
 from ..watchdog import Monitor
 
 MAX_REQUEST = 1024 * 1024
+COMPARE_CORPUS = Path("/var/lib/antivirus360/corpus")
 
 
 @dataclass
@@ -89,6 +91,12 @@ class Daemon:
             if peer_uid != 0 and not self._is_panel(peer_uid):
                 return {"ok": False, "error": "no autorizado"}
             return self._schedule_uninstall()
+        if command in {"compare", "compare_status"}:
+            if peer_uid != 0 and not self._is_panel(peer_uid):
+                return {"ok": False, "error": "no autorizado"}
+            if command == "compare":
+                return self._run_compare()
+            return {"ok": True, "data": self._compare_status()}
         if command == "scan":
             path = request.get("path")
             if not isinstance(path, str) or not path:
@@ -325,6 +333,41 @@ class Daemon:
                 rule_ids=[finding.rule_id for finding in remaining],
                 site=site,
             )
+
+    def _compare_cache_path(self) -> Path:
+        return self.config.state_db.parent / "compare.json"
+
+    def _compare_status(self) -> dict[str, Any]:
+        corpus = COMPARE_CORPUS
+        cached: dict[str, Any] = {}
+        try:
+            cached = json.loads(self._compare_cache_path().read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            cached = {}
+        return {
+            "corpus": str(corpus),
+            "corpus_ready": (corpus / "infected").is_dir() and (corpus / "clean").is_dir(),
+            "generated_at": cached.get("generated_at"),
+            "report": cached.get("report"),
+        }
+
+    def _run_compare(self) -> dict[str, Any]:
+        try:
+            report = compare_corpus(COMPARE_CORPUS, self.scanner.config, clamscan="clamdscan")
+        except FileNotFoundError as exc:
+            return {"ok": False, "error": str(exc)}
+        payload = {
+            "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "report": report,
+        }
+        path = self._compare_cache_path()
+        try:
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(path)
+        except OSError as exc:
+            return {"ok": False, "error": f"no se pudo guardar el resumen: {exc}"}
+        return {"ok": True, "data": payload}
 
     def _schedule_uninstall(self) -> dict[str, Any]:
         """Programa la desinstalación fuera del cgroup del daemon (sobrevive a su parada)."""

@@ -127,6 +127,31 @@ class Page extends Page_Container
     }
 
     /**
+     * Último resumen A360 vs ClamAV para el panel de administración.
+     *
+     * @return array<string, mixed>
+     */
+    public function getCompare(): array
+    {
+        $result = \cmd('antivirus360_compare_status');
+        return is_array($result) && !isset($result['error']) ? $result : [];
+    }
+
+    /**
+     * Ejecuta la comparación A360 vs ClamAV sobre el corpus.
+     */
+    public function compare()
+    {
+        $result = \cmd('antivirus360_compare');
+        if (is_array($result) && isset($result['error'])) {
+            error('No se pudo comparar: %s', $result['error']);
+        } elseif (is_array($result)) {
+            info('Comparación completada sobre el corpus.');
+        }
+        return $this->index();
+    }
+
+    /**
      * Aplica la limpieza quirúrgica de un incidente (con copia en el Vault).
      */
     public function clean()

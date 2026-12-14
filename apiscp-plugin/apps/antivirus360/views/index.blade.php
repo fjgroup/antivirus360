@@ -334,5 +334,80 @@
         </form>
     </div>
 </div>
+
+<div class="card mt-3">
+    <div class="card-header d-flex flex-wrap justify-content-between align-items-center">
+        <span><i class="fa fa-balance-scale"></i> Comparación con ClamAV</span>
+        <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/compare" class="mb-0">
+            <input type="hidden" name="_token" value="{{ $csrf }}">
+            <button type="submit" class="btn btn-sm btn-outline-primary">
+                <i class="fa fa-play"></i> Comparar ahora
+            </button>
+        </form>
+    </div>
+    <div class="card-body">
+        @php
+            $compare = $Page->getCompare();
+            $report = is_array($compare['report'] ?? null) ? $compare['report'] : null;
+            $metrics = is_array($report['metrics'] ?? null) ? $report['metrics'] : [];
+        @endphp
+        <p class="small text-muted">
+            Corpus etiquetado (<code>infected/</code> + <code>clean/</code>):
+            <code>{{ $compare['corpus'] ?? '/var/lib/antivirus360/corpus' }}</code>
+            @if (!empty($compare['generated_at']))
+                · última comparación: {{ $compare['generated_at'] }}
+            @endif
+        </p>
+        @if (empty($compare['corpus_ready']))
+            <div class="alert alert-warning mb-0 small">
+                No hay corpus disponible. Crea <code>infected/</code> y <code>clean/</code>
+                en esa ruta para comparar Antivirus360 con ClamAV.
+            </div>
+        @elseif (!$report)
+            <div class="alert alert-info mb-0 small">
+                Corpus listo. Pulsa <em>Comparar ahora</em> para generar el resumen.
+            </div>
+        @else
+            <div class="table-responsive">
+                <table class="table table-sm table-striped mb-2">
+                    <thead>
+                        <tr>
+                            <th>Motor</th>
+                            <th class="text-right">Aciertos (TP)</th>
+                            <th class="text-right">Alarmas falsas (FP)</th>
+                            <th class="text-right">No detectados (FN)</th>
+                            <th class="text-right">Correctos (TN)</th>
+                            <th class="text-right">Cobertura</th>
+                            <th class="text-right">Precisión</th>
+                            <th class="text-right">Tasa FP</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                    @foreach (['antivirus360' => 'Antivirus360', 'clamav' => 'ClamAV'] as $key => $label)
+                        @php $m = is_array($metrics[$key] ?? null) ? $metrics[$key] : []; @endphp
+                        <tr>
+                            <td>{{ $label }}</td>
+                            <td class="text-right">{{ $m['tp'] ?? 0 }}</td>
+                            <td class="text-right">{{ $m['fp'] ?? 0 }}</td>
+                            <td class="text-right">{{ $m['fn'] ?? 0 }}</td>
+                            <td class="text-right">{{ $m['tn'] ?? 0 }}</td>
+                            <td class="text-right">{{ number_format(100 * (float) ($m['recall'] ?? 0), 1) }}%</td>
+                            <td class="text-right">{{ number_format(100 * (float) ($m['precision'] ?? 0), 1) }}%</td>
+                            <td class="text-right">{{ number_format(100 * (float) ($m['fp_rate'] ?? 0), 2) }}%</td>
+                        </tr>
+                    @endforeach
+                    </tbody>
+                </table>
+            </div>
+            <span class="badge badge-{{ !empty($report['parity']) ? 'success' : 'warning' }}">
+                Paridad: {{ !empty($report['parity']) ? 'SÍ' : 'NO' }}
+            </span>
+            <span class="small text-muted ml-2">
+                Cobertura = de lo infectado, cuánto detecta · Precisión = de lo marcado,
+                cuánto es malicioso · Tasa FP = limpios marcados por error.
+            </span>
+        @endif
+    </div>
+</div>
 @endif
 @endsection

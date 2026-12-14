@@ -25,6 +25,8 @@ class Antivirus360_Module extends Module_Skeleton
         'whitelist' => PRIVILEGE_SITE,
         'whitelist_remove' => PRIVILEGE_SITE,
         'clean' => PRIVILEGE_SITE | PRIVILEGE_ADMIN,
+        'compare' => PRIVILEGE_ADMIN,
+        'compare_status' => PRIVILEGE_ADMIN,
         'daemon_status' => PRIVILEGE_ADMIN,
         'uninstall' => PRIVILEGE_ADMIN,
     ];
@@ -217,6 +219,22 @@ class Antivirus360_Module extends Module_Skeleton
             error('Errores durante la limpieza: %s', implode('; ', (array) $result['errors']));
         }
         return true;
+    }
+
+    /**
+     * Ejecuta la comparación Antivirus360 vs ClamAV sobre el corpus etiquetado.
+     */
+    public function compare(): array|false
+    {
+        return $this->daemon('compare');
+    }
+
+    /**
+     * Último resumen de comparación guardado (o su ausencia).
+     */
+    public function compare_status(): array|false
+    {
+        return $this->daemon('compare_status');
     }
 
     /**
