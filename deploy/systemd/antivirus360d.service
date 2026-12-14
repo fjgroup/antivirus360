@@ -24,6 +24,17 @@ PrivateTmp=true
 ProtectSystem=strict
 ReadWritePaths=/var/lib/antivirus360 /run/antivirus360 /home/virtual /.socket/antivirus360
 ProtectHome=false
+# Hardening adicional: solo las capacidades necesarias (fanotify usa SYS_ADMIN;
+# la limpieza conserva dueño/permisos con CHOWN/FOWNER y DAC para leer sitios).
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_SYS_ADMIN
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelLogs=true
+LockPersonality=true
+RestrictSUIDSGID=true
+SystemCallArchitectures=native
 
 [Install]
 WantedBy=multi-user.target
