@@ -406,6 +406,46 @@
                 Cobertura = de lo infectado, cuánto detecta · Precisión = de lo marcado,
                 cuánto es malicioso · Tasa FP = limpios marcados por error.
             </span>
+
+            @php
+                $rows = is_array($report['rows'] ?? null) ? $report['rows'] : [];
+                $onlyClam = array_values(array_filter($rows, static fn ($r) => !empty($r['clamav']) && empty($r['antivirus360'])));
+                $onlyOurs = array_values(array_filter($rows, static fn ($r) => !empty($r['antivirus360']) && empty($r['clamav'])));
+            @endphp
+            <div class="mt-3">
+                <h6 class="mb-2">Diferencias por archivo</h6>
+                @if (!$onlyClam && !$onlyOurs)
+                    <p class="small text-success mb-0">Ambos motores coinciden en todos los archivos del corpus.</p>
+                @else
+                    <div class="table-responsive">
+                        <table class="table table-sm mb-0">
+                            <thead>
+                                <tr><th>Archivo</th><th>Motor</th><th>Detalle</th></tr>
+                            </thead>
+                            <tbody>
+                            @foreach ($onlyClam as $row)
+                                <tr>
+                                    <td class="text-break"><code>{{ $compare['corpus'] }}/{{ $row['path'] }}</code></td>
+                                    <td><span class="badge badge-warning">solo ClamAV</span></td>
+                                    <td class="small">{{ $row['clamav_detail'] ?: 'detectado por ClamAV' }}</td>
+                                </tr>
+                            @endforeach
+                            @foreach ($onlyOurs as $row)
+                                <tr>
+                                    <td class="text-break"><code>{{ $compare['corpus'] }}/{{ $row['path'] }}</code></td>
+                                    <td><span class="badge badge-info">solo Antivirus360</span></td>
+                                    <td class="small">{{ implode(', ', (array) ($row['our_rules'] ?? [])) }}</td>
+                                </tr>
+                            @endforeach
+                            </tbody>
+                        </table>
+                    </div>
+                    <p class="small text-muted mt-2 mb-0">
+                        Revisa los archivos “solo ClamAV”: si son maliciosos, añade una regla
+                        YARA en <code>rules/yara/</code> para que Antivirus360 también los reconozca.
+                    </p>
+                @endif
+            </div>
         @endif
     </div>
 </div>
