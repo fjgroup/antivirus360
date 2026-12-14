@@ -29,10 +29,10 @@
     <div class="alert alert-info small">
         <i class="fa fa-info-circle"></i>
         <strong>¿Qué hago con un incidente?</strong>
-        Revisa la ruta y las reglas. Si es un falso positivo, pulsa <em>Whitelist</em>.
-        Si se aplicó una limpieza y algo se rompió, restaura la copia desde el Vault.
-        El panel nunca pone en cuarentena archivos web por su cuenta: la limpieza quirúrgica
-        se ejecuta desde el CLI del servidor.
+        Revisa la ruta y las reglas. Si crees que la detección es un error y el archivo es
+        legítimo, pulsa <em>Aprobar</em>. Si se aplicó una limpieza y algo se rompió, restaura
+        la copia desde el Vault. El panel nunca pone en cuarentena archivos web por su cuenta:
+        la limpieza quirúrgica se ejecuta desde el CLI del servidor.
     </div>
 @endif
 
@@ -144,8 +144,8 @@
                                     <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/whitelist" class="mb-0">
                                         <input type="hidden" name="_token" value="{{ $csrf }}">
                                         <input type="hidden" name="id" value="{{ (int) ($incident['id'] ?? 0) }}">
-                                        <button type="submit" class="btn btn-sm btn-outline-secondary" title="Marcar como falso positivo (ruta + hash + reglas)">
-                                            <i class="fa fa-check-circle"></i> Whitelist
+                                        <button type="submit" class="btn btn-sm btn-outline-secondary" title="Aprobar este archivo (ruta + contenido): no volver a alertar">
+                                            <i class="fa fa-check-circle"></i> Aprobar
                                         </button>
                                     </form>
                                 @endif

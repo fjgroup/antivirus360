@@ -125,10 +125,12 @@ class Antivirus360_Module extends Module_Skeleton
         }
         foreach ($incidents as $incident) {
             if ((int) ($incident['id'] ?? 0) === $id) {
+                // Sin filtro de reglas: se aprueba ese contenido exacto (ruta + hash).
+                // Las reglas evolucionan y un falso positivo no debe reaparecer con otra regla.
                 return $this->daemon('whitelist_add', [
                     'path' => (string) ($incident['path'] ?? ''),
                     'site' => $site,
-                    'rule_ids' => (array) ($incident['rule_ids'] ?? []),
+                    'rule_ids' => [],
                 ]);
             }
         }
