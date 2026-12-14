@@ -57,7 +57,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_engine_options(scan)
     scan.add_argument("--quiet", action="store_true", help="no mostrar progreso")
 
-    sub.add_parser("capabilities", help="muestra qué motores están disponibles")
+    capabilities = sub.add_parser("capabilities", help="muestra qué motores están disponibles")
+    _add_engine_options(capabilities)
 
     resolve = sub.add_parser("resolve", help="muestra el mapeo BoxFS de una ruta")
     resolve.add_argument("path", help="ruta física (shadow/ o fst/)")

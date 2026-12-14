@@ -25,8 +25,8 @@ if [ "$PURGE" -eq 1 ]; then
   # Reglas de versiones anteriores (WAF y Fail2ban).
   rm -f /etc/httpd/modsecurity.d/antivirus360.conf
   rm -f /etc/fail2ban/filter.d/antivirus360-modsec.conf /etc/fail2ban/jail.d/99-antivirus360.local
-  # Nunca borrar el checkout del repo cuando la instalación es el propio repo.
-  if [ "$ROOT" != "$SRC" ]; then
+  # Conserva un checkout de git; una instalación copiada (p. ej. /opt) sí se borra.
+  if [ ! -d "$ROOT/.git" ]; then
     rm -rf "$ROOT"
   fi
 fi

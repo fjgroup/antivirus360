@@ -68,7 +68,7 @@ case "$cmd" in
   watch)        mapfile -t args < <(with_worker "$@"); py watch "${args[@]}" ;;
   db)           py db "$@" ;;
   cms)          py cms "$@" ;;
-  capabilities) py capabilities "$@" ;;
+  capabilities) mapfile -t args < <(with_worker "$@"); py capabilities "${args[@]}" ;;
   install)      "$ROOT/deploy/install.sh" "$@" ;;
   uninstall)    "$ROOT/deploy/uninstall.sh" "$@" ;;
   help|-h|--help) usage ;;
