@@ -352,12 +352,16 @@
             $metrics = is_array($report['metrics'] ?? null) ? $report['metrics'] : [];
             $learned = $Page->getLearnedHashes();
             $learnedHashes = array_column($learned, 'sha256');
+            $generatedAt = '';
+            if (!empty($compare['generated_at']) && ($ts = strtotime((string) $compare['generated_at'])) !== false) {
+                $generatedAt = gmdate('d-m-Y', $ts) . ' hora: ' . gmdate('H:i:s', $ts);
+            }
         @endphp
         <p class="small text-muted">
             Corpus etiquetado (<code>infected/</code> + <code>clean/</code>):
             <code>{{ $compare['corpus'] ?? '/var/lib/antivirus360/corpus' }}</code>
-            @if (!empty($compare['generated_at']))
-                · última comparación: {{ $compare['generated_at'] }}
+            @if ($generatedAt)
+                · última comparación: {{ $generatedAt }}
             @endif
         </p>
         @if (empty($compare['corpus_ready']))
