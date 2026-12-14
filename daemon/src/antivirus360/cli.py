@@ -30,7 +30,7 @@ from .daemon import DaemonConfig, run_daemon
 from .db import apply_findings, discover_databases, scan_database
 from .db.backend import PYMYSQL_AVAILABLE, PymysqlDatabase
 from .models import ScanReport, Severity
-from .paths import SitePathResolver
+from .paths import SitePathResolver, site_webroots
 from .scanner.engine import Scanner
 from .simulate import run_simulation
 from .vault import DEFAULT_VAULT, Vault, VaultError, apply_removal
@@ -190,6 +190,9 @@ def build_parser() -> argparse.ArgumentParser:
         "si contiene infected/ y clean/ se calculan métricas",
     )
     compare.add_argument("--clamscan", default="clamscan", help="binario de ClamAV")
+    compare.add_argument(
+        "--all-sites", action="store_true", help="compara los webroots de todos los sitios"
+    )
     compare.add_argument(
         "--max-files", type=int, default=3000, help="límite de archivos a comparar"
     )
@@ -678,31 +681,52 @@ def _run_manifest(args: argparse.Namespace) -> int:
 
 def _run_compare(args: argparse.Namespace) -> int:
     config = _config_from_args(args, require_paths=False)
-    target = args.target or Path("/home/virtual")
-    labeled = (target / "infected").is_dir() and (target / "clean").is_dir()
-    try:
-        if labeled:
-            report = compare_corpus(target, config, clamscan=args.clamscan)
-        else:
-            report = compare_paths(
-                target,
-                config,
-                clamscan=args.clamscan,
-                max_files=max(1, args.max_files),
-            )
-    except FileNotFoundError as exc:
-        print(f"a360: {exc}", file=sys.stderr)
-        return 2
-    if args.json:
-        print(json.dumps(report, indent=2, ensure_ascii=False))
-    elif labeled:
-        print(render_report(report))
+    if getattr(args, "all_sites", False):
+        targets = [path for _, path in site_webroots(config.virtual_root)]
+        if not targets:
+            print("a360: no hay sitios bajo /home/virtual", file=sys.stderr)
+            return 2
     else:
-        print(render_path_report(report))
-    if labeled:
-        return 0 if report["parity"] else 1
-    summary = report["summary"]
-    return 1 if summary["only_a360"] or summary["only_clamav"] else 0
+        targets = [args.target or Path("/home/virtual")]
+    results = []
+    for target in targets:
+        labeled = (target / "infected").is_dir() and (target / "clean").is_dir()
+        try:
+            if labeled:
+                report = compare_corpus(target, config, clamscan=args.clamscan)
+            else:
+                report = compare_paths(
+                    target,
+                    config,
+                    clamscan=args.clamscan,
+                    max_files=max(1, args.max_files),
+                )
+        except FileNotFoundError as exc:
+            print(f"a360: {exc}", file=sys.stderr)
+            return 2
+        results.append((labeled, report))
+    if args.json:
+        payload = [report for _, report in results]
+        print(
+            json.dumps(
+                payload[0] if len(payload) == 1 else payload,
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+    else:
+        for index, (labeled, report) in enumerate(results):
+            if index:
+                print()
+            print(render_report(report) if labeled else render_path_report(report))
+    code = 0
+    for labeled, report in results:
+        if labeled:
+            if not report["parity"]:
+                code = 1
+        elif report["summary"]["only_a360"] or report["summary"]["only_clamav"]:
+            code = 1
+    return code
 
 
 def _run_simulate(args: argparse.Namespace) -> int:

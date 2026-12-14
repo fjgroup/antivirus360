@@ -7,5 +7,7 @@ Requires=antivirus360d.service
 Type=oneshot
 Nice=10
 IOSchedulingClass=idle
-ExecStart=/usr/local/bin/a360 compare /home/virtual
+ExecStart=/usr/local/bin/a360 compare --all-sites
+# El CLI devuelve 1 cuando hay diferencias: es un resultado, no un fallo.
+SuccessExitStatus=1
 TimeoutStartSec=6h

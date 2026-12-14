@@ -30,6 +30,19 @@ class ResolvedSitePath:
         return bool(self.site)
 
 
+def site_webroots(virtual_root: str | Path = "/home/virtual") -> list[tuple[str, Path]]:
+    """Devuelve (siteN, webroot) por sitio, prefiriendo fst sobre shadow."""
+    base = Path(virtual_root)
+    out: list[tuple[str, Path]] = []
+    for site_dir in sorted(base.glob("site*")):
+        for layer in ("fst", "shadow"):
+            www = site_dir / layer / "var" / "www"
+            if www.is_dir():
+                out.append((site_dir.name, www))
+                break
+    return out
+
+
 class SitePathResolver:
     def __init__(self, virtual_root: str | Path = "/home/virtual") -> None:
         self.virtual_root = Path(virtual_root).resolve(strict=False)

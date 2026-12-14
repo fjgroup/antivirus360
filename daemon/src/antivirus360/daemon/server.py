@@ -21,7 +21,7 @@ from typing import Any
 from .. import __version__
 from ..compare import _clamav_scan as clamav_scan
 from ..core import StateStore
-from ..paths import SitePathResolver
+from ..paths import SitePathResolver, site_webroots
 from ..scanner import Scanner
 from ..vault import Vault, VaultError, apply_removal
 from ..watchdog import Monitor
@@ -368,15 +368,7 @@ class Daemon:
             )
 
     def _site_webroots(self) -> list[tuple[str, Path]]:
-        base = Path(self.scanner.config.virtual_root)
-        out: list[tuple[str, Path]] = []
-        for site_dir in sorted(base.glob("site*")):
-            for layer in ("fst", "shadow"):
-                www = site_dir / layer / "var" / "www"
-                if www.is_dir():
-                    out.append((site_dir.name, www))
-                    break
-        return out
+        return site_webroots(self.scanner.config.virtual_root)
 
     def _iter_web_files(self, root: Path):
         excluded = {name.lower() for name in self.scanner.config.excluded_dirs}
