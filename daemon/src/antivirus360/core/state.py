@@ -104,7 +104,25 @@ class StateStore:
         site: str = "",
         incident_uuid: str | None = None,
     ) -> int:
+        """Registra un incidente; si ya existe uno idéntico (sitio+ruta+reglas) lo actualiza."""
+        normalized = sorted(rule_ids)
         with self._lock:
+            rows = self._connection.execute(
+                "SELECT id, rule_ids FROM incidents WHERE site = ? AND path = ? ORDER BY id DESC",
+                (site, path),
+            ).fetchall()
+            for row in rows:
+                try:
+                    existing = json.loads(row["rule_ids"])
+                except (TypeError, json.JSONDecodeError):
+                    continue
+                if sorted(str(rule) for rule in existing) == normalized:
+                    self._connection.execute(
+                        "UPDATE incidents SET action = ?, severity = ?, created_at = ? WHERE id = ?",
+                        (action, severity, time.time(), row["id"]),
+                    )
+                    self._connection.commit()
+                    return int(row["id"])
             cursor = self._connection.execute(
                 "INSERT INTO incidents (site, path, action, severity, rule_ids, incident_uuid, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",

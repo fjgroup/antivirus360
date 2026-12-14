@@ -178,6 +178,20 @@ def test_whitelist_filters_scan_findings(tmp_path: Path) -> None:
         daemon.state.close()
 
 
+def test_scan_records_and_dedupes_incidents(tmp_path: Path) -> None:
+    target = _malicious_site_file(tmp_path)
+    daemon = _daemon(tmp_path)
+    try:
+        assert daemon.dispatch({"cmd": "scan", "path": str(target)}, peer_uid=0)["ok"]
+        first = daemon.dispatch({"cmd": "incidents", "site": "site1"}, peer_uid=0)["data"]
+        assert first and first[0]["path"].endswith("evil.php")
+        assert daemon.dispatch({"cmd": "scan", "path": str(target)}, peer_uid=0)["ok"]
+        second = daemon.dispatch({"cmd": "incidents", "site": "site1"}, peer_uid=0)["data"]
+        assert len(second) == len(first)
+    finally:
+        daemon.state.close()
+
+
 def test_whitelist_rejects_foreign_site(tmp_path: Path) -> None:
     target = _malicious_site_file(tmp_path)
     daemon = _daemon(tmp_path)

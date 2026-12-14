@@ -95,6 +95,7 @@ class Daemon:
             try:
                 report = self.scanner.scan(Path(path))
                 self._apply_whitelist(report)
+                self._record_report_incidents(report, site)
             finally:
                 if site:
                     self._release_scan(site)
@@ -313,6 +314,19 @@ class Daemon:
                 for finding in result.findings
                 if not self.state.is_whitelisted(result.path, result.sha256, finding.rule_id)
             ]
+
+    def _record_report_incidents(self, report: Any, site: str) -> None:
+        """Guarda como incidentes las detecciones de un escaneo bajo demanda."""
+        for result in report.results:
+            if not result.findings:
+                continue
+            self.state.record_incident(
+                path=str(result.path),
+                action=result.recommended_action.value,
+                severity=result.max_severity.value,
+                rule_ids=[finding.rule_id for finding in result.findings],
+                site=site,
+            )
 
     # -- server ------------------------------------------------------------
     async def serve(self) -> None:
