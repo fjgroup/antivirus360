@@ -24,6 +24,8 @@ cd php-ast-worker && composer install && cd ..
 
 ## Instalación
 
+Resumen: `git clone https://github.com/fjgroup/antivirus360.git /root/a360 && cd /root/a360 && sudo ./deploy/install.sh`
+
 ### Requisitos
 
 - Servidor con **ApisCP 8** (Rocky Linux 9 / AlmaLinux 9 o compatible) y acceso `root`.
@@ -77,6 +79,8 @@ El instalador es idempotente (instala o actualiza). `a360 install` vuelve a ejec
 
 ## Desinstalación
 
+Resumen: `sudo ./deploy/uninstall.sh --yes` (conserva datos) o `sudo ./deploy/uninstall.sh --yes --purge` (lo borra todo).
+
 Por defecto se conservan los datos (Vault e incidentes) en `/var/lib/antivirus360`; usa `--purge` solo si quieres borrarlos.
 
 ### Desde la consola
@@ -118,4 +122,6 @@ La arquitectura completa está en [`docs/README.md`](docs/README.md).
 
 ## Licencia
 
-MIT (propuesta, pendiente de confirmación).
+MIT © 2026 Cesar JM Figueroa J. Proyecto en desarrollo (v1), público y sin garantías:
+cualquiera puede usarlo, pero el autor no se responsabiliza de su idoneidad.
+Ver [`LICENSE`](LICENSE).
