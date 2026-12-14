@@ -7,7 +7,7 @@ Requires=antivirus360d.service
 Type=oneshot
 Nice=10
 IOSchedulingClass=idle
-ExecStart=/usr/local/bin/a360 scan --all-sites --quiet
+ExecStart=/usr/local/bin/a360 scan-all
 # El CLI devuelve 1 cuando hay detecciones: es un resultado, no un fallo.
 SuccessExitStatus=1
 TimeoutStartSec=6h

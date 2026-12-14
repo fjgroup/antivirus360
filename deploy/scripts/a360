@@ -42,6 +42,8 @@ Uso: a360 <comando> [opciones]
   health                 comprueba que el daemon responde (Monit/Argos)
   scan [ruta...]         escanea archivos o directorios (solo lectura)
   scan --all-sites       escanea el webroot de todos los sitios ApisCP
+  scan-all               escanea todos los sitios vía daemon (registra incidentes)
+  analyze                analiza todos los sitios con A360+ClamAV vía daemon
   compare [corpus]       compara detecciones con ClamAV sobre un corpus etiquetado
   clean <ruta> [--apply] planifica/aplica la limpieza quirúrgica (Vault)
   vault [--site siteN]   lista las copias del Vault
@@ -61,6 +63,8 @@ case "$cmd" in
   status)       py daemon status --socket "$SOCKET" "$@" ;;
   health)       "$HERE/a360-healthcheck" "$SOCKET" ;;
   scan)         mapfile -t args < <(with_worker "$@"); py scan "${args[@]}" ;;
+  scan-all)     py daemon scan-all --socket "$SOCKET" "$@" ;;
+  analyze)      py daemon analyze --socket "$SOCKET" "$@" ;;
   compare)      "$HERE/a360-compare" "$@" ;;
   clean)        mapfile -t args < <(with_worker "$@"); py clean "${args[@]}" ;;
   vault)        py vault "$@" ;;

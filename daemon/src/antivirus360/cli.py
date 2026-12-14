@@ -169,6 +169,19 @@ def build_parser() -> argparse.ArgumentParser:
     daemon_status.add_argument(
         "--socket", type=Path, default=Path("/run/antivirus360/daemon.sock")
     )
+    daemon_scan_all = daemon_sub.add_parser(
+        "scan-all", help="escanea todos los sitios vía demonio (registra incidentes)"
+    )
+    daemon_scan_all.add_argument(
+        "--socket", type=Path, default=Path("/run/antivirus360/daemon.sock")
+    )
+    daemon_scan_all.add_argument("--virtual-root", type=Path, default=Path("/home/virtual"))
+    daemon_analyze = daemon_sub.add_parser(
+        "analyze", help="analiza todos los sitios con A360 y ClamAV vía demonio"
+    )
+    daemon_analyze.add_argument(
+        "--socket", type=Path, default=Path("/run/antivirus360/daemon.sock")
+    )
 
     simulate = sub.add_parser(
         "simulate", help="simula un sitio infectado y valida el comportamiento de Antivirus360"
@@ -748,8 +761,15 @@ def _run_simulate(args: argparse.Namespace) -> int:
 def _run_daemon(args: argparse.Namespace) -> int:
     if args.daemon_command == "status":
         return _daemon_status(args.socket)
+    if args.daemon_command == "scan-all":
+        return _daemon_scan_all(args.socket, args.virtual_root)
+    if args.daemon_command == "analyze":
+        return _daemon_analyze(args.socket)
     if args.daemon_command != "run":
-        print("a360: usa 'daemon run' o 'daemon status'", file=sys.stderr)
+        print(
+            "a360: usa 'daemon run', 'daemon status', 'daemon scan-all' o 'daemon analyze'",
+            file=sys.stderr,
+        )
         return 2
     if sys.platform != "linux":
         print("a360: el demonio Unix Socket solo está soportado en Linux", file=sys.stderr)
@@ -787,6 +807,49 @@ def _daemon_status(socket_path: Path) -> int:
         return 2
     print(json.dumps(response, indent=2, ensure_ascii=False))
     return 0 if response.get("ok") else 2
+
+
+def _daemon_analyze(socket_path: Path) -> int:
+    try:
+        response = _daemon_request(socket_path, {"cmd": "compare_sites"}, timeout=3600)
+    except (OSError, ValueError) as exc:
+        print(f"a360: no se pudo conectar al demonio: {exc}", file=sys.stderr)
+        return 2
+    if not response.get("ok"):
+        print(f"a360: {response.get('error', 'error del demonio')}", file=sys.stderr)
+        return 2
+    data = response.get("data", {})
+    print(
+        f"Análisis: {data.get('files', 0)} archivo(s); "
+        f"A360 {data.get('a360_hits', 0)}, ClamAV {data.get('clamav_hits', 0)} "
+        f"(ambos {data.get('both', 0)})"
+    )
+    return 1 if data.get("only_a360") or data.get("only_clamav") else 0
+
+
+def _daemon_scan_all(socket_path: Path, virtual_root: Path) -> int:
+    code = 0
+    for site, webroot in site_webroots(virtual_root):
+        try:
+            response = _daemon_request(
+                socket_path, {"cmd": "scan", "path": str(webroot)}, timeout=3600
+            )
+        except (OSError, ValueError) as exc:
+            print(f"a360: {site}: {exc}", file=sys.stderr)
+            code = 2
+            continue
+        if not response.get("ok"):
+            print(f"a360: {site}: {response.get('error', 'error del demonio')}", file=sys.stderr)
+            code = 2
+            continue
+        data = response.get("data", {})
+        print(
+            f"{site}: {data.get('files_scanned', 0)} archivo(s), "
+            f"{data.get('findings_count', 0)} detección(es)"
+        )
+        if data.get("findings_count"):
+            code = 1
+    return code
 
 
 def _daemon_request(

@@ -101,3 +101,31 @@ def test_cli_resolve_boxfs(tmp_path: Path, capsys) -> None:
     assert data["view"].endswith("site2/fst/var/www/html/index.php") or data["view"].endswith(
         "site2\\fst\\var\\www\\html\\index.php"
     )
+
+def test_daemon_scan_all_and_analyze(tmp_path: Path, monkeypatch) -> None:
+    from antivirus360 import cli
+
+    (tmp_path / "site1" / "fst" / "var" / "www").mkdir(parents=True)
+    calls = []
+
+    def fake_request(socket_path, request, timeout=5.0):
+        calls.append(request)
+        if request["cmd"] == "compare_sites":
+            return {
+                "ok": True,
+                "data": {
+                    "files": 2,
+                    "a360_hits": 1,
+                    "clamav_hits": 0,
+                    "both": 0,
+                    "only_a360": 1,
+                    "only_clamav": 0,
+                },
+            }
+        return {"ok": True, "data": {"files_scanned": 1, "findings_count": 1}}
+
+    monkeypatch.setattr(cli, "_daemon_request", fake_request)
+    assert cli._daemon_scan_all(tmp_path / "sock", tmp_path) == 1
+    assert calls[0]["cmd"] == "scan"
+    assert cli._daemon_analyze(tmp_path / "sock") == 1
+    assert calls[-1]["cmd"] == "compare_sites"
