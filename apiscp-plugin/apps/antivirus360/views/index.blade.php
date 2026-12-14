@@ -9,6 +9,13 @@
     $whitelist = $isAdmin ? [] : $Page->getWhitelist();
     $watchdog = is_array($status['watchdog'] ?? null) ? $status['watchdog'] : [];
     $csrf = \Session::get(\Auth_UI::CSRF_KEY, '');
+    $actionLabels = [
+        'none' => 'ninguna',
+        'review' => 'revisar',
+        'surgical' => 'quirúrgica',
+        'restore_cms' => 'restaurar CMS',
+        'quarantine' => 'cuarentena',
+    ];
 @endphp
 
 <div class="row mb-3">
@@ -134,7 +141,7 @@
                                 <td class="text-nowrap">{{ $incident['site'] ?: '-' }}</td>
                             @endif
                             <td class="text-break">{{ $incident['path'] ?? '' }}</td>
-                            <td>{{ $incident['action'] ?? '' }}</td>
+                            <td>{{ $actionLabels[$incident['action'] ?? ''] ?? ($incident['action'] ?? '') }}</td>
                             <td><span class="badge badge-{{ $badge }}" @if ($badge === 'light') style="color: #212529; background: #f8f9fa; border: 1px solid #dee2e6;" @endif>{{ $severity }}</span></td>
                             <td class="small">
                                 @php $ruleList = (array) ($incident['rule_ids'] ?? []); @endphp
@@ -195,7 +202,7 @@
                         <tr>
                             <td class="text-nowrap">{{ $entry['created_at'] ?? '' }}</td>
                             <td class="text-break">{{ $entry['path'] ?? '' }}</td>
-                            <td>{{ $entry['action'] ?? '' }}</td>
+                            <td>{{ $actionLabels[$entry['action'] ?? ''] ?? ($entry['action'] ?? '') }}</td>
                             <td>
                                 @if ($restored)
                                     <span class="badge badge-success">restaurado</span>
