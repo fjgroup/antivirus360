@@ -4,7 +4,12 @@ from pathlib import Path
 
 import pytest
 
-from antivirus360.compare import compare_corpus, render_report
+from antivirus360.compare import (
+    compare_corpus,
+    compare_paths,
+    render_path_report,
+    render_report,
+)
 from antivirus360.config import ScannerConfig
 
 
@@ -66,6 +71,24 @@ def test_clamav_scan_streams_with_clamdscan(tmp_path: Path, monkeypatch) -> None
     assert "--stream" in calls[0]
     _clamav_scan(target, "clamscan", 5)
     assert "--stream" not in calls[1]
+
+
+def test_compare_paths_live_directory(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "site"
+    root.mkdir()
+    (root / "evil.php").write_text("<?php system($_POST['cmd']);", encoding="utf-8")
+    (root / "clean.php").write_text("<?php echo 1;", encoding="utf-8")
+    monkeypatch.setattr(
+        "antivirus360.compare._clamav_scan",
+        lambda path, clamscan, timeout: (path.name == "evil.php", "Test FOUND"),
+    )
+    report = compare_paths(root, ScannerConfig(enable_yara=False, enable_php_ast=False))
+    assert report["summary"]["files"] == 2
+    assert report["summary"]["clamav_hits"] == 1
+    assert report["summary"]["only_clamav"] + report["summary"]["both"] == 1
+    text = render_path_report(report)
+    assert "Ruta:" in text
+    assert "Solo ClamAV" in text
 
 
 def test_compare_requires_labeled_dirs(tmp_path: Path) -> None:

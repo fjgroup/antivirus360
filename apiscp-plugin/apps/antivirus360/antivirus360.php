@@ -127,14 +127,45 @@ class Page extends Page_Container
     }
 
     /**
-     * Último resumen A360 vs ClamAV para el panel de administración.
+     * Historial y filas del verificador A360 vs ClamAV.
      *
      * @return array<string, mixed>
      */
-    public function getCompare(): array
+    public function getVerification(): array
     {
-        $result = \cmd('antivirus360_compare_status');
-        return is_array($result) && !isset($result['error']) ? $result : [];
+        $runs = \cmd('antivirus360_comparison_runs');
+        $runs = is_array($runs) && !isset($runs['error'])
+            ? array_values(array_filter($runs, 'is_array'))
+            : [];
+        $fromRaw = (string) ($_GET['from'] ?? '');
+        $toRaw = (string) ($_GET['to'] ?? '');
+        $from = null;
+        $to = null;
+        if ($fromRaw !== '' && ($ts = strtotime($fromRaw . ' 00:00:00')) !== false) {
+            $from = $ts;
+        }
+        if ($toRaw !== '' && ($ts = strtotime($toRaw . ' 23:59:59')) !== false) {
+            $to = $ts;
+        }
+        $runs = array_values(array_filter($runs, static function ($run) use ($from, $to) {
+            $ts = (int) ($run['created_at'] ?? 0);
+            return ($from === null || $ts >= $from) && ($to === null || $ts <= $to);
+        }));
+        $selected = (string) ($_GET['run'] ?? ($runs[0]['run_id'] ?? ''));
+        $rows = [];
+        if ($selected !== '') {
+            $result = \cmd('antivirus360_comparison_rows', $selected);
+            $rows = is_array($result) && !isset($result['error'])
+                ? array_values(array_filter($result, 'is_array'))
+                : [];
+        }
+        return [
+            'runs' => $runs,
+            'run_id' => $selected,
+            'rows' => $rows,
+            'from' => $fromRaw,
+            'to' => $toRaw,
+        ];
     }
 
     /**
@@ -193,15 +224,21 @@ class Page extends Page_Container
     }
 
     /**
-     * Ejecuta la comparación A360 vs ClamAV sobre el corpus.
+     * Ejecuta el verificador A360 vs ClamAV sobre todos los sitios.
      */
-    public function compare()
+    public function verify()
     {
-        $result = \cmd('antivirus360_compare');
+        $result = \cmd('antivirus360_compare_sites');
         if (is_array($result) && isset($result['error'])) {
-            error('No se pudo comparar: %s', $result['error']);
+            error('No se pudo verificar: %s', $result['error']);
         } elseif (is_array($result)) {
-            info('Comparación completada sobre el corpus.');
+            info(
+                'Verificación completada: %d archivo(s); ambos %d, solo A360 %d, solo ClamAV %d.',
+                (int) ($result['files'] ?? 0),
+                (int) ($result['both'] ?? 0),
+                (int) ($result['only_a360'] ?? 0),
+                (int) ($result['only_clamav'] ?? 0)
+            );
         }
         return $this->index();
     }

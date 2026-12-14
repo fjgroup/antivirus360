@@ -23,7 +23,7 @@ from .cms import (
     verify_moodle,
     verify_wordpress,
 )
-from .compare import compare_corpus, render_report
+from .compare import compare_corpus, compare_paths, render_path_report, render_report
 from .config import ScannerConfig
 from .core import StateStore
 from .daemon import DaemonConfig, run_daemon
@@ -179,10 +179,20 @@ def build_parser() -> argparse.ArgumentParser:
     _add_engine_options(simulate)
 
     compare = sub.add_parser(
-        "compare", help="compara Antivirus360 con ClamAV sobre un corpus etiquetado"
+        "compare",
+        help="compara Antivirus360 con ClamAV sobre una ruta real o un corpus etiquetado",
     )
-    compare.add_argument("corpus", type=Path, help="carpeta con infected/ y clean/")
+    compare.add_argument(
+        "target",
+        nargs="?",
+        type=Path,
+        help="archivo o directorio real (por defecto /home/virtual); "
+        "si contiene infected/ y clean/ se calculan métricas",
+    )
     compare.add_argument("--clamscan", default="clamscan", help="binario de ClamAV")
+    compare.add_argument(
+        "--max-files", type=int, default=3000, help="límite de archivos a comparar"
+    )
     compare.add_argument("--json", action="store_true")
     _add_engine_options(compare)
     return parser
@@ -667,17 +677,32 @@ def _run_manifest(args: argparse.Namespace) -> int:
 
 
 def _run_compare(args: argparse.Namespace) -> int:
-    config = _config_from_args(args, require_paths=True)
+    config = _config_from_args(args, require_paths=False)
+    target = args.target or Path("/home/virtual")
+    labeled = (target / "infected").is_dir() and (target / "clean").is_dir()
     try:
-        report = compare_corpus(args.corpus, config, clamscan=args.clamscan)
+        if labeled:
+            report = compare_corpus(target, config, clamscan=args.clamscan)
+        else:
+            report = compare_paths(
+                target,
+                config,
+                clamscan=args.clamscan,
+                max_files=max(1, args.max_files),
+            )
     except FileNotFoundError as exc:
         print(f"a360: {exc}", file=sys.stderr)
         return 2
     if args.json:
         print(json.dumps(report, indent=2, ensure_ascii=False))
-    else:
+    elif labeled:
         print(render_report(report))
-    return 0 if report["parity"] else 1
+    else:
+        print(render_path_report(report))
+    if labeled:
+        return 0 if report["parity"] else 1
+    summary = report["summary"]
+    return 1 if summary["only_a360"] or summary["only_clamav"] else 0
 
 
 def _run_simulate(args: argparse.Namespace) -> int:

@@ -264,29 +264,6 @@ def test_clean_rejects_path_outside_site_for_non_root(tmp_path: Path) -> None:
         daemon.state.close()
 
 
-def test_compare_status_and_cache(tmp_path: Path, monkeypatch) -> None:
-    corpus = tmp_path / "corpus"
-    (corpus / "infected").mkdir(parents=True)
-    (corpus / "clean").mkdir()
-    monkeypatch.setattr("antivirus360.daemon.server.COMPARE_CORPUS", corpus)
-    daemon = _daemon(tmp_path)
-    try:
-        status = daemon.dispatch({"cmd": "compare_status"}, peer_uid=0)["data"]
-        assert status["corpus_ready"] is True
-        assert status["report"] is None
-        fake = {"corpus": str(corpus), "rows": [], "metrics": {}, "parity": True}
-        monkeypatch.setattr(
-            "antivirus360.daemon.server.compare_corpus", lambda *args, **kwargs: fake
-        )
-        result = daemon.dispatch({"cmd": "compare"}, peer_uid=0)
-        assert result["ok"], result
-        cached = daemon.dispatch({"cmd": "compare_status"}, peer_uid=0)["data"]
-        assert cached["report"] == fake
-        assert cached["generated_at"]
-    finally:
-        daemon.state.close()
-
-
 def test_learn_hash_and_unlearn(tmp_path: Path, monkeypatch) -> None:
     corpus = tmp_path / "corpus"
     (corpus / "infected").mkdir(parents=True)
@@ -313,6 +290,40 @@ def test_learn_hash_and_unlearn(tmp_path: Path, monkeypatch) -> None:
         removed = daemon.dispatch({"cmd": "unlearn_hash", "id": listed[0]["id"]}, peer_uid=0)
         assert removed["data"]["removed"] is True
         assert digest not in daemon.scanner.config.hash_blacklist
+        site_file = tmp_path / "virtual" / "site1" / "fst" / "var" / "www" / "html" / "x.php"
+        site_file.parent.mkdir(parents=True)
+        site_file.write_text("<?php echo 2;", encoding="utf-8")
+        learned_site = daemon.dispatch(
+            {"cmd": "learn_hash", "path": str(site_file)}, peer_uid=0
+        )
+        assert learned_site["ok"], learned_site
+    finally:
+        daemon.state.close()
+
+
+def test_compare_sites_records_run(tmp_path: Path, monkeypatch) -> None:
+    webroot = tmp_path / "virtual" / "site1" / "fst" / "var" / "www" / "html"
+    webroot.mkdir(parents=True)
+    (webroot / "evil.php").write_text("<?php system($_POST['cmd']);", encoding="utf-8")
+    (webroot / "clean.php").write_text("<?php echo 1;", encoding="utf-8")
+    monkeypatch.setattr(
+        "antivirus360.daemon.server.clamav_scan", lambda *args, **kwargs: (True, "Test FOUND")
+    )
+    daemon = _daemon(tmp_path)
+    try:
+        response = daemon.dispatch({"cmd": "compare_sites"}, peer_uid=0)
+        assert response["ok"], response
+        data = response["data"]
+        assert data["files"] == 2
+        # ClamAV está simulado como positivo en todos los archivos.
+        assert data["both"] + data["only_clamav"] == data["files"]
+        runs = daemon.dispatch({"cmd": "comparison_runs"}, peer_uid=0)["data"]
+        assert runs[0]["run_id"] == data["run_id"]
+        rows = daemon.dispatch(
+            {"cmd": "comparison_rows", "run_id": data["run_id"]}, peer_uid=0
+        )["data"]
+        assert {row["site"] for row in rows} == {"site1"}
+        assert all(row["clamav"] for row in rows)
     finally:
         daemon.state.close()
 

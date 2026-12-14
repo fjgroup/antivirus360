@@ -9,5 +9,6 @@ tarjeta de comparación del panel de administración.
 **Aviso:** los archivos de `infected/` son inofensivos, pero algunos antivirus
 pueden marcarlos. No ejecutarlos.
 
-El instalador copia este corpus a `/var/lib/antivirus360/corpus` solo si esa
-ruta no existe, así no se pisa un corpus propio del usuario.
+Es material de desarrollo: no se instala con el producto. Para usarlo, pásalo
+explícitamente al CLI, por ejemplo `a360 compare corpus/`, o copia las muestras
+a la ruta que prefieras.

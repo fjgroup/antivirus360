@@ -6,6 +6,7 @@ import json
 import sqlite3
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +50,21 @@ CREATE TABLE IF NOT EXISTS hash_blacklist (
     note TEXT NOT NULL DEFAULT '',
     created_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS comparisons (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    target TEXT NOT NULL DEFAULT '',
+    site TEXT NOT NULL DEFAULT '',
+    path TEXT NOT NULL,
+    sha256 TEXT NOT NULL DEFAULT '',
+    antivirus360 INTEGER NOT NULL DEFAULT 0,
+    clamav INTEGER NOT NULL DEFAULT 0,
+    our_rules TEXT NOT NULL DEFAULT '[]',
+    clamav_detail TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_comparisons_run ON comparisons(run_id, id);
+CREATE INDEX IF NOT EXISTS idx_comparisons_created ON comparisons(created_at);
 """
 
 
@@ -155,6 +171,62 @@ class StateStore:
             )
             self._connection.commit()
             return int(cursor.rowcount or 0)
+
+    # -- comparaciones A360 vs ClamAV en sitios ---------------------------
+    def add_comparison(self, target: str, rows: list[dict[str, Any]]) -> str:
+        run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + uuid.uuid4().hex[:8]
+        now = time.time()
+        with self._lock:
+            self._connection.executemany(
+                "INSERT INTO comparisons (run_id, created_at, target, site, path, sha256, "
+                "antivirus360, clamav, our_rules, clamav_detail) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (
+                        run_id,
+                        now,
+                        target,
+                        row.get("site", ""),
+                        row["path"],
+                        row.get("sha256", ""),
+                        int(bool(row.get("antivirus360"))),
+                        int(bool(row.get("clamav"))),
+                        json.dumps(row.get("our_rules", [])),
+                        row.get("clamav_detail", ""),
+                    )
+                    for row in rows
+                ],
+            )
+            self._connection.commit()
+        return run_id
+
+    def list_comparison_runs(self, limit: int = 20) -> list[dict[str, Any]]:
+        rows = self._connection.execute(
+            "SELECT run_id, target, min(created_at) AS created_at, count(*) AS files, "
+            "sum(CASE WHEN antivirus360=1 AND clamav=1 THEN 1 ELSE 0 END) AS both_hits, "
+            "sum(CASE WHEN antivirus360=1 AND clamav=0 THEN 1 ELSE 0 END) AS only_a360, "
+            "sum(CASE WHEN antivirus360=0 AND clamav=1 THEN 1 ELSE 0 END) AS only_clam "
+            "FROM comparisons GROUP BY run_id, target "
+            "ORDER BY created_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_comparison_rows(self, run_id: str, limit: int = 1000) -> list[dict[str, Any]]:
+        rows = self._connection.execute(
+            "SELECT * FROM comparisons WHERE run_id = ? ORDER BY id LIMIT ?", (run_id, limit)
+        ).fetchall()
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            try:
+                item["our_rules"] = json.loads(item["our_rules"])
+            except (TypeError, json.JSONDecodeError):
+                item["our_rules"] = []
+            item["antivirus360"] = bool(item["antivirus360"])
+            item["clamav"] = bool(item["clamav"])
+            out.append(item)
+        return out
 
     # -- hash blacklist (aprendizaje) --------------------------------------
     def add_hash(self, sha256: str, path: str = "", note: str = "", size: int = 0) -> int:

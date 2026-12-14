@@ -10,7 +10,7 @@ ROOT=${A360_ROOT:-/opt/antivirus360}
 # En una instalación real el proyecto vive en A360_ROOT; en el laboratorio
 # (repo == instalación) no se copia nada.
 if [ "$SRC" != "$ROOT" ]; then
-  for ITEM in daemon php-ast-worker rules apiscp-plugin deploy corpus; do
+  for ITEM in daemon php-ast-worker rules apiscp-plugin deploy; do
     [ -e "$SRC/$ITEM" ] || continue
     install -d -m 0755 "$ROOT/$ITEM"
     cp -a "$SRC/$ITEM/." "$ROOT/$ITEM/"

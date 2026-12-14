@@ -7,13 +7,15 @@ Corpus layout:
 
 from __future__ import annotations
 
+import os
 import subprocess
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from .config import ScannerConfig
-from .scanner import Scanner
+from .scanner import FileFilter, Scanner
 
 
 @dataclass
@@ -120,6 +122,118 @@ def compare_corpus(
         "metrics": {"antivirus360": ours.to_dict(), "clamav": clam.to_dict()},
         "parity": ours.recall >= clam.recall and ours.fp_rate <= max(clam.fp_rate, 0.001),
     }
+
+
+def compare_paths(
+    target: str | Path,
+    config: ScannerConfig,
+    *,
+    clamscan: str = "clamscan",
+    timeout: float = 120.0,
+    max_files: int = 3000,
+    finding_filter: Callable[[Any], list[Any]] | None = None,
+) -> dict[str, Any]:
+    """Compara A360 y ClamAV sobre archivos reales, sin exigir etiquetas."""
+    root = Path(target)
+    if not root.exists():
+        raise FileNotFoundError(f"no existe: {root}")
+    rows: list[Row] = []
+    truncated = False
+    with Scanner(config) as scanner:
+        for path in _iter_files(root, config):
+            if len(rows) >= max_files:
+                truncated = True
+                break
+            decision = scanner.scan_file(path)
+            findings = decision.findings if finding_filter is None else finding_filter(decision)
+            clam_hit, clam_detail = _clamav_scan(path, clamscan, timeout)
+            rows.append(
+                Row(
+                    label="",
+                    path=str(path),
+                    antivirus360=bool(findings),
+                    clamav=clam_hit,
+                    our_rules=sorted({finding.rule_id for finding in findings}),
+                    clamav_detail=clam_detail,
+                    sha256=decision.sha256,
+                )
+            )
+    both = sum(1 for row in rows if row.antivirus360 and row.clamav)
+    only_a360 = sum(1 for row in rows if row.antivirus360 and not row.clamav)
+    only_clamav = sum(1 for row in rows if not row.antivirus360 and row.clamav)
+    neither = len(rows) - both - only_a360 - only_clamav
+    return {
+        "target": str(root),
+        "rows": [
+            {
+                "label": row.label,
+                "path": row.path,
+                "antivirus360": row.antivirus360,
+                "clamav": row.clamav,
+                "our_rules": row.our_rules,
+                "clamav_detail": row.clamav_detail,
+                "sha256": row.sha256,
+            }
+            for row in rows
+        ],
+        "summary": {
+            "files": len(rows),
+            "both": both,
+            "only_a360": only_a360,
+            "only_clamav": only_clamav,
+            "neither": neither,
+            "a360_hits": both + only_a360,
+            "clamav_hits": both + only_clamav,
+        },
+        "truncated": truncated,
+    }
+
+
+def _iter_files(root: Path, config: ScannerConfig) -> Iterator[Path]:
+    file_filter = FileFilter(config.max_file_size)
+    if root.is_file():
+        yield root
+        return
+    excluded = {name.lower() for name in config.excluded_dirs}
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [name for name in dirnames if name.lower() not in excluded]
+        for name in filenames:
+            path = Path(dirpath) / name
+            if file_filter.decide(path).scan:
+                yield path
+
+
+def render_path_report(report: dict[str, Any]) -> str:
+    summary = report["summary"]
+    lines = [f"Ruta: {report['target']}", ""]
+    header = f"{'archivo':<60} {'Antivirus360':<14} {'ClamAV':<14}"
+    lines.append(header)
+    lines.append("-" * len(header))
+    for row in report["rows"]:
+        if not row["antivirus360"] and not row["clamav"]:
+            continue
+        ours = "DETECTA" if row["antivirus360"] else "no"
+        clam = "DETECTA" if row["clamav"] else "no"
+        path = row["path"]
+        if len(path) > 58:
+            path = "..." + path[-55:]
+        lines.append(f"{path:<60} {ours:<14} {clam:<14}")
+        if row["antivirus360"] and not row["clamav"]:
+            lines.append(f"{'':<60} solo nuestro: {', '.join(row['our_rules'])}")
+        elif row["clamav"] and not row["antivirus360"]:
+            lines.append(f"{'':<60} solo ClamAV: {row['clamav_detail'][:60]}")
+    lines.append("")
+    suffix = " (límite alcanzado)" if report["truncated"] else ""
+    lines.append(f"Archivos analizados : {summary['files']}{suffix}")
+    lines.append(f"Ambos detectan      : {summary['both']}")
+    lines.append(f"Solo Antivirus360   : {summary['only_a360']}")
+    lines.append(f"Solo ClamAV         : {summary['only_clamav']}")
+    lines.append(f"Ninguno             : {summary['neither']}")
+    lines.append("")
+    lines.append(
+        "Sin etiquetas no hay precisión: revisa los 'solo ClamAV' antes de aprenderlos."
+    )
+    return "\n".join(lines)
 
 
 def render_report(report: dict[str, Any]) -> str:

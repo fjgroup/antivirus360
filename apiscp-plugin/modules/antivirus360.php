@@ -25,8 +25,9 @@ class Antivirus360_Module extends Module_Skeleton
         'whitelist' => PRIVILEGE_SITE,
         'whitelist_remove' => PRIVILEGE_SITE,
         'clean' => PRIVILEGE_SITE | PRIVILEGE_ADMIN,
-        'compare' => PRIVILEGE_ADMIN,
-        'compare_status' => PRIVILEGE_ADMIN,
+        'compare_sites' => PRIVILEGE_ADMIN,
+        'comparison_runs' => PRIVILEGE_ADMIN,
+        'comparison_rows' => PRIVILEGE_ADMIN,
         'learn_hash' => PRIVILEGE_ADMIN,
         'hash_blacklist' => PRIVILEGE_ADMIN,
         'unlearn_hash' => PRIVILEGE_ADMIN,
@@ -225,19 +226,27 @@ class Antivirus360_Module extends Module_Skeleton
     }
 
     /**
-     * Ejecuta la comparación Antivirus360 vs ClamAV sobre el corpus etiquetado.
+     * Compara A360 y ClamAV sobre los archivos web reales de los sitios.
      */
-    public function compare(): array|false
+    public function compare_sites(): array|false
     {
-        return $this->daemon('compare');
+        return $this->daemon('compare_sites');
     }
 
     /**
-     * Último resumen de comparación guardado (o su ausencia).
+     * Ejecuciones de comparación guardadas (más recientes primero).
      */
-    public function compare_status(): array|false
+    public function comparison_runs(): array|false
     {
-        return $this->daemon('compare_status');
+        return $this->daemon('comparison_runs');
+    }
+
+    /**
+     * Filas de una ejecución de comparación.
+     */
+    public function comparison_rows(string $runId): array|false
+    {
+        return $runId === '' ? [] : $this->daemon('comparison_rows', ['run_id' => $runId]);
     }
 
     /**

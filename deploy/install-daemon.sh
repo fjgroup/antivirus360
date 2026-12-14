@@ -12,11 +12,6 @@ UNIT=/etc/systemd/system/antivirus360d.service
 
 install -d -m 0755 "$ROOT" "$ROOT/daemon" "$SOCKET_DIR" "$STATE_DIR"
 
-# Corpus de comparación de ejemplo: no pisa uno existente (puede tener muestras propias).
-if [ -d "$SRC/corpus" ] && [ ! -e "$STATE_DIR/corpus" ]; then
-  cp -a "$SRC/corpus" "$STATE_DIR/corpus"
-fi
-
 # Código del daemon (no copiar encima de sí mismo cuando se ejecuta desde la instalación).
 if [ "$SRC/daemon/src" != "$ROOT/daemon/src" ]; then
   install -d -m 0755 "$ROOT/daemon/src"

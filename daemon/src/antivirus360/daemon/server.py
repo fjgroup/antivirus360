@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import __version__
-from ..compare import compare_corpus
+from ..compare import _clamav_scan as clamav_scan
 from ..core import StateStore
 from ..paths import SitePathResolver
 from ..scanner import Scanner
@@ -27,6 +27,7 @@ from ..vault import Vault, VaultError, apply_removal
 from ..watchdog import Monitor
 
 MAX_REQUEST = 1024 * 1024
+MAX_COMPARE_FILES = 3000
 COMPARE_CORPUS = Path("/var/lib/antivirus360/corpus")
 
 
@@ -92,12 +93,17 @@ class Daemon:
             if peer_uid != 0 and not self._is_panel(peer_uid):
                 return {"ok": False, "error": "no autorizado"}
             return self._schedule_uninstall()
-        if command in {"compare", "compare_status"}:
+        if command in {"compare_sites", "comparison_runs", "comparison_rows"}:
             if peer_uid != 0 and not self._is_panel(peer_uid):
                 return {"ok": False, "error": "no autorizado"}
-            if command == "compare":
-                return self._run_compare()
-            return {"ok": True, "data": self._compare_status()}
+            if command == "compare_sites":
+                return self._compare_sites()
+            if command == "comparison_runs":
+                return {"ok": True, "data": self.state.list_comparison_runs()}
+            run_id = request.get("run_id")
+            if not isinstance(run_id, str) or not run_id:
+                return {"ok": False, "error": "falta run_id"}
+            return {"ok": True, "data": self.state.list_comparison_rows(run_id)}
         if command in {"learn_hash", "hash_blacklist", "unlearn_hash"}:
             if peer_uid != 0 and not self._is_panel(peer_uid):
                 return {"ok": False, "error": "no autorizado"}
@@ -349,58 +355,100 @@ class Daemon:
                 site=site,
             )
 
+    def _site_webroots(self) -> list[tuple[str, Path]]:
+        base = Path(self.scanner.config.virtual_root)
+        out: list[tuple[str, Path]] = []
+        for site_dir in sorted(base.glob("site*")):
+            for layer in ("fst", "shadow"):
+                www = site_dir / layer / "var" / "www"
+                if www.is_dir():
+                    out.append((site_dir.name, www))
+                    break
+        return out
+
+    def _iter_web_files(self, root: Path):
+        excluded = {name.lower() for name in self.scanner.config.excluded_dirs}
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [name for name in dirnames if name.lower() not in excluded]
+            for name in filenames:
+                path = Path(dirpath) / name
+                if self.scanner.file_filter.decide(path).scan:
+                    yield path
+
+    def _whitelisted_findings(self, result: Any) -> list[Any]:
+        return [
+            finding
+            for finding in result.findings
+            if not self.state.is_whitelisted(result.path, result.sha256, finding.rule_id)
+        ]
+
+    def _compare_sites(self) -> dict[str, Any]:
+        """Pasa A360 y ClamAV por los archivos web reales de cada sitio."""
+        rows: list[dict[str, Any]] = []
+        truncated = False
+        for site, webroot in self._site_webroots():
+            if not self._acquire_scan(site):
+                continue
+            try:
+                for path in self._iter_web_files(webroot):
+                    if len(rows) >= MAX_COMPARE_FILES:
+                        truncated = True
+                        break
+                    result = self.scanner.scan_file(path)
+                    findings = self._whitelisted_findings(result)
+                    clam_hit, clam_detail = clamav_scan(path, "clamdscan", 120.0)
+                    rows.append(
+                        {
+                            "site": site,
+                            "path": str(path),
+                            "sha256": result.sha256,
+                            "antivirus360": bool(findings),
+                            "clamav": clam_hit,
+                            "our_rules": sorted({finding.rule_id for finding in findings}),
+                            "clamav_detail": clam_detail,
+                        }
+                    )
+            finally:
+                self._release_scan(site)
+            if truncated:
+                break
+        run_id = self.state.add_comparison("sitios", rows)
+        both = sum(1 for row in rows if row["antivirus360"] and row["clamav"])
+        only_a360 = sum(1 for row in rows if row["antivirus360"] and not row["clamav"])
+        only_clamav = sum(1 for row in rows if not row["antivirus360"] and row["clamav"])
+        return {
+            "ok": True,
+            "data": {
+                "run_id": run_id,
+                "files": len(rows),
+                "truncated": truncated,
+                "both": both,
+                "only_a360": only_a360,
+                "only_clamav": only_clamav,
+            },
+        }
+
     def _refresh_hash_blacklist(self) -> None:
         self.scanner.config.hash_blacklist = frozenset(self.state.hashes())
         self.scanner.config.hash_blacklist_sizes = frozenset(self.state.hash_sizes())
 
     def _learn_hash(self, relative: Any) -> dict[str, Any]:
-        """Marca el hash de una muestra del corpus para que A360 la reconozca."""
+        """Marca el hash de una muestra del corpus o de un archivo de sitio."""
         if not isinstance(relative, str) or not relative:
             return {"ok": False, "error": "falta path"}
-        root = COMPARE_CORPUS.resolve()
-        target = (root / relative).resolve()
-        if not target.is_relative_to(root) or not target.is_file():
-            return {"ok": False, "error": "ruta fuera del corpus"}
+        corpus = COMPARE_CORPUS.resolve()
+        virtual = Path(self.scanner.config.virtual_root).resolve()
+        candidate = Path(relative)
+        target = candidate.resolve() if candidate.is_absolute() else (corpus / relative).resolve()
+        if not (target.is_relative_to(corpus) or target.is_relative_to(virtual)):
+            return {"ok": False, "error": "ruta no permitida"}
+        if not target.is_file():
+            return {"ok": False, "error": "no existe el archivo"}
         data = target.read_bytes()
         digest = hashlib.sha256(data).hexdigest()
         row_id = self.state.add_hash(digest, path=str(target), size=len(data))
         self._refresh_hash_blacklist()
         return {"ok": True, "data": {"id": row_id, "sha256": digest, "path": str(target)}}
-
-    def _compare_cache_path(self) -> Path:
-        return self.config.state_db.parent / "compare.json"
-
-    def _compare_status(self) -> dict[str, Any]:
-        corpus = COMPARE_CORPUS
-        cached: dict[str, Any] = {}
-        try:
-            cached = json.loads(self._compare_cache_path().read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            cached = {}
-        return {
-            "corpus": str(corpus),
-            "corpus_ready": (corpus / "infected").is_dir() and (corpus / "clean").is_dir(),
-            "generated_at": cached.get("generated_at"),
-            "report": cached.get("report"),
-        }
-
-    def _run_compare(self) -> dict[str, Any]:
-        try:
-            report = compare_corpus(COMPARE_CORPUS, self.scanner.config, clamscan="clamdscan")
-        except FileNotFoundError as exc:
-            return {"ok": False, "error": str(exc)}
-        payload = {
-            "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "report": report,
-        }
-        path = self._compare_cache_path()
-        try:
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(path)
-        except OSError as exc:
-            return {"ok": False, "error": f"no se pudo guardar el resumen: {exc}"}
-        return {"ok": True, "data": payload}
 
     def _schedule_uninstall(self) -> dict[str, Any]:
         """Programa la desinstalación fuera del cgroup del daemon (sobrevive a su parada)."""
@@ -568,7 +616,7 @@ class Daemon:
                     await _send(writer, {"ok": False, "error": "se esperaba un objeto JSON"})
                     continue
                 command = request.get("cmd")
-                if command == "scan":
+                if command in {"scan", "compare_sites"}:
                     response = await asyncio.to_thread(self.dispatch, request, peer_uid)
                 else:
                     response = self.dispatch(request, peer_uid)
