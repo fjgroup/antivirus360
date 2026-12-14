@@ -1,0 +1,7 @@
+[Unit]
+Description=Antivirus360 daemon health check
+After=antivirus360d.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/a360-healthguard

@@ -11,12 +11,21 @@ for ARG in "$@"; do
   [ "$ARG" = "--purge" ] && PURGE=1
 done
 
+systemctl disable --now antivirus360-health.timer antivirus360-scan.timer \
+    antivirus360-compare.timer 2>/dev/null || true
 systemctl disable --now antivirus360d 2>/dev/null || true
-rm -f /etc/systemd/system/antivirus360d.service
+rm -f /etc/systemd/system/antivirus360d.service \
+      /etc/systemd/system/antivirus360-scan.service \
+      /etc/systemd/system/antivirus360-scan.timer \
+      /etc/systemd/system/antivirus360-compare.service \
+      /etc/systemd/system/antivirus360-compare.timer \
+      /etc/systemd/system/antivirus360-health.service \
+      /etc/systemd/system/antivirus360-health.timer
 systemctl daemon-reload 2>/dev/null || true
 rm -f /etc/monit.d/antivirus360.conf
 monit reload >/dev/null 2>&1 || true
-rm -f /usr/local/bin/a360 /usr/local/bin/a360-compare /usr/local/bin/a360-healthcheck
+rm -f /usr/local/bin/a360 /usr/local/bin/a360-compare \
+      /usr/local/bin/a360-healthcheck /usr/local/bin/a360-healthguard
 rm -f /.socket/antivirus360/daemon.sock 2>/dev/null || true
 rmdir /.socket/antivirus360 2>/dev/null || true
 

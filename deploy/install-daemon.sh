@@ -46,11 +46,16 @@ if ! "$VENV/bin/python" -c 'import pymysql' 2>/dev/null; then
   "$VENV/bin/pip" install -q PyMySQL || echo "a360: aviso: PyMySQL no se pudo instalar" >&2
 fi
 
-# Unidad systemd con las rutas de esta instalación.
+# Unidad systemd con las rutas de esta instalación y timers auxiliares.
 sed -e "s|^\[Service\]$|[Service]\nEnvironment=PYTHONPATH=$ROOT/daemon/src|" \
     -e "s|/opt/antivirus360/venv/bin/python|$VENV/bin/python|g" \
     -e "s|/opt/antivirus360|$ROOT|g" \
     "$SRC/deploy/systemd/antivirus360d.service" > "$UNIT"
+for EXTRA in antivirus360-scan.service antivirus360-scan.timer \
+             antivirus360-compare.service antivirus360-compare.timer \
+             antivirus360-health.service antivirus360-health.timer; do
+  install -m 0644 "$SRC/deploy/systemd/$EXTRA" "/etc/systemd/system/$EXTRA"
+done
 systemctl daemon-reload
 systemctl enable antivirus360d >/dev/null
 systemctl restart antivirus360d
@@ -62,9 +67,13 @@ if ! systemctl is-active --quiet antivirus360d; then
 fi
 
 # CLI corto y utilidades.
-for BIN in a360 a360-compare a360-healthcheck; do
+for BIN in a360 a360-compare a360-healthcheck a360-healthguard; do
   install -m 0755 "$SRC/deploy/scripts/$BIN" "/usr/local/bin/$BIN"
 done
+
+# Timers: escaneo semanal (A360), comparación mensual (A360+ClamAV) y salud.
+systemctl enable --now antivirus360-scan.timer antivirus360-compare.timer \
+    antivirus360-health.timer >/dev/null
 
 # Monit/Argos: reinicia el daemon si se cuelga o deja de responder.
 if [ -d /etc/monit.d ]; then

@@ -7,5 +7,5 @@ Requires=antivirus360d.service
 Type=oneshot
 Nice=10
 IOSchedulingClass=idle
-ExecStart=/opt/antivirus360/venv/bin/python -m antivirus360 scan --all-sites --php-worker /opt/antivirus360/php-ast-worker/bin/worker.php --quiet
+ExecStart=/usr/local/bin/a360 scan --all-sites --quiet
 TimeoutStartSec=6h

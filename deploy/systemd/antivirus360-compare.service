@@ -1,0 +1,11 @@
+[Unit]
+Description=Antivirus360 vs ClamAV comparison over all sites
+After=antivirus360d.service
+Requires=antivirus360d.service
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/usr/local/bin/a360 compare /home/virtual
+TimeoutStartSec=6h

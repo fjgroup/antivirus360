@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Si el daemon no responde, lo reinicia. Lo ejecuta antivirus360-health.timer.
+set -uo pipefail
+if ! /usr/local/bin/a360-healthcheck "$@"; then
+    echo "a360: el daemon no responde; reiniciando antivirus360d" >&2
+    /usr/bin/systemctl restart antivirus360d
+fi

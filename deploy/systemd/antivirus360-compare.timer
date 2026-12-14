@@ -1,0 +1,10 @@
+[Unit]
+Description=Monthly Antivirus360 vs ClamAV comparison
+
+[Timer]
+OnCalendar=*-*-1 04:00
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
