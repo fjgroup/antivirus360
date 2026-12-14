@@ -93,7 +93,7 @@
 <div class="card">
     <div class="card-header d-flex justify-content-between align-items-center">
         <span><i class="fa fa-history"></i> Últimos incidentes</span>
-        <span class="small text-muted">Solo se analiza la carpeta de tu cuenta</span>
+        <span class="small text-muted">{{ $isAdmin ? 'Todas las cuentas' : 'Solo se analiza la carpeta de tu cuenta' }}</span>
     </div>
     @if (empty($incidents))
         <div class="card-body text-center text-muted py-5">
@@ -106,6 +106,9 @@
                 <thead>
                     <tr>
                         <th>Fecha</th>
+                        @if ($isAdmin)
+                            <th>Sitio</th>
+                        @endif
                         <th>Ruta</th>
                         <th>Acción</th>
                         <th>Severidad</th>
@@ -127,6 +130,9 @@
                         @endphp
                         <tr>
                             <td class="text-nowrap">{{ date('Y-m-d H:i', (int) ($incident['created_at'] ?? 0)) }}</td>
+                            @if ($isAdmin)
+                                <td class="text-nowrap">{{ $incident['site'] ?: '-' }}</td>
+                            @endif
                             <td class="text-break">{{ $incident['path'] ?? '' }}</td>
                             <td>{{ $incident['action'] ?? '' }}</td>
                             <td><span class="badge badge-{{ $badge }}" @if ($badge === 'light') style="color: #212529; background: #f8f9fa; border: 1px solid #dee2e6;" @endif>{{ $severity }}</span></td>

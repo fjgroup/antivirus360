@@ -192,6 +192,29 @@ def test_scan_records_and_dedupes_incidents(tmp_path: Path) -> None:
         daemon.state.close()
 
 
+def test_uninstall_schedules_systemd_run(tmp_path: Path, monkeypatch) -> None:
+    calls = []
+
+    class Proc:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return Proc()
+
+    monkeypatch.setattr("antivirus360.daemon.server.subprocess.run", fake_run)
+    daemon = _daemon(tmp_path)
+    try:
+        response = daemon.dispatch({"cmd": "uninstall"}, peer_uid=0)
+        assert response["ok"], response
+        assert calls and calls[0][0] == "systemd-run"
+        assert "/usr/local/bin/a360" in calls[0]
+    finally:
+        daemon.state.close()
+
+
 def test_whitelist_rejects_foreign_site(tmp_path: Path) -> None:
     target = _malicious_site_file(tmp_path)
     daemon = _daemon(tmp_path)

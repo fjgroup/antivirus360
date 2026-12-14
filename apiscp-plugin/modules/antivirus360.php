@@ -54,13 +54,13 @@ class Antivirus360_Module extends Module_Skeleton
     public function incidents(int $limit = 50): array|false
     {
         $site = $this->siteId();
-        if ($site === '') {
-            return [];
+        $params = ['limit' => max(1, min($limit, 200))];
+        // Sin sitio (administrador) el daemon devuelve los incidentes de todas
+        // las cuentas; un usuario de sitio solo ve los de la suya.
+        if ($site !== '') {
+            $params['site'] = $site;
         }
-        return $this->daemon('incidents', [
-            'site' => $site,
-            'limit' => max(1, min($limit, 200)),
-        ]);
+        return $this->daemon('incidents', $params);
     }
 
     /**
@@ -170,12 +170,12 @@ class Antivirus360_Module extends Module_Skeleton
      */
     public function uninstall(): bool
     {
-        $cmd = 'systemd-run --on-active=8 --collect --unit=antivirus360-uninstall '
-            . '--description="Antivirus360 uninstall" /usr/local/bin/a360 uninstall --yes';
-        $proc = \Util_Process::exec($cmd);
-        if (empty($proc['success'])) {
-            $detail = trim((string) ($proc['stderr'] ?? '') . ' ' . (string) ($proc['output'] ?? ''));
-            return error('no se pudo programar la desinstalación: %s', $detail ?: 'error desconocido');
+        $result = $this->daemon('uninstall');
+        if (!is_array($result) || isset($result['error'])) {
+            return error(
+                'no se pudo programar la desinstalación: %s',
+                is_array($result) ? ($result['error'] ?? 'error desconocido') : 'daemon no disponible'
+            );
         }
         info('Desinstalación programada: el panel y el daemon se retirarán en unos segundos.');
         return true;

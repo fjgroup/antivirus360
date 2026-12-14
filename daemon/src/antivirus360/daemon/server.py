@@ -10,6 +10,7 @@ import signal
 import socket
 import stat
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -82,6 +83,12 @@ class Daemon:
             }
         if command == "shutdown" and peer_uid != 0:
             return {"ok": False, "error": "no autorizado"}
+        if command == "uninstall":
+            # El panel (admin) o root pueden programar la desinstalación; el
+            # daemon es el único proceso privilegiado de la integración.
+            if peer_uid != 0 and not self._is_panel(peer_uid):
+                return {"ok": False, "error": "no autorizado"}
+            return self._schedule_uninstall()
         if command == "scan":
             path = request.get("path")
             if not isinstance(path, str) or not path:
@@ -303,6 +310,32 @@ class Daemon:
                 rule_ids=[finding.rule_id for finding in remaining],
                 site=site,
             )
+
+    def _schedule_uninstall(self) -> dict[str, Any]:
+        """Programa la desinstalación fuera del cgroup del daemon (sobrevive a su parada)."""
+        command = [
+            "systemd-run",
+            "--on-active=8",
+            "--collect",
+            "--unit=antivirus360-uninstall",
+            "--description=Antivirus360 uninstall",
+            "/usr/local/bin/a360",
+            "uninstall",
+            "--yes",
+        ]
+        try:
+            proc = subprocess.run(
+                command, capture_output=True, text=True, timeout=15, check=False
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return {"ok": False, "error": f"no se pudo programar la desinstalación: {exc}"}
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()
+            return {
+                "ok": False,
+                "error": f"no se pudo programar la desinstalación: {detail or proc.returncode}",
+            }
+        return {"ok": True, "data": {"scheduled": True}}
 
     def _apply_whitelist(self, report: Any) -> None:
         """Drop findings covered by the whitelist (path + content + rule bound)."""
