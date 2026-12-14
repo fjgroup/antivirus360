@@ -1,6 +1,6 @@
 # Antivirus360 — Suite de Seguridad y Limpieza Quirúrgica para ApisCP
 
-> **Estado:** Fase 0 — Diseño de Arquitectura y Planificación  
+> **Estado:** Fases 1–5 implementadas (v1 en desarrollo y validada en laboratorio)  
 > **Entorno de Laboratorio:** VirtualBox Linux (`192.168.1.101`)  
 > **Objetivo de Producción:** Servidor VPS Linux con ApisCP (Rocky Linux / AlmaLinux), 4 vCPU / 4 GB RAM como mínimo (6 GB recomendado por el pico de ClamAV)  
 > **Licencia:** Open source (MIT propuesta; a definir).  
@@ -61,3 +61,4 @@ Se adopta una arquitectura **híbrida especializada**, utilizando cada lenguaje 
 | [03-defensa-proactiva-waf-webshield.md](./03-defensa-proactiva-waf-webshield.md) | Monitoreo en tiempo real (`fanotify`), defensa PHP en vivo (`Snuffleupagus`), WAF con Virtual Patching y mitigación de bots tipo WebShield. |
 | [04-integracion-apiscp.md](./04-integracion-apiscp.md) | Diseño del módulo PHP para ApisCP (`Module_Skeleton`), autenticación multi-tenant por `siteXX`, ícono en sidebar y vistas Blade para cliente/admin. |
 | [05-plan-implementacion-y-entorno-lab.md](./05-plan-implementacion-y-entorno-lab.md) | Roadmap por fases, configuración del laboratorio VirtualBox (`192.168.1.101`), inventario exacto de librerías/paquetes y estrategia de pruebas seguras. |
+| [06-yara.md](./06-yara.md) | Guía práctica de YARA: cómo la usa A360, anatomía de una regla, ejemplos, pruebas, despliegue y buenas prácticas. |
