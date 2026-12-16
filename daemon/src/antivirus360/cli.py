@@ -31,7 +31,8 @@ from .db import apply_findings, discover_databases, scan_database
 from .db.backend import PYMYSQL_AVAILABLE, PymysqlDatabase
 from .models import ScanReport, Severity
 from .paths import SitePathResolver, site_webroots
-from .scanner.engine import Scanner
+from .rules_check import check_rules, collect_files, render_report as render_rules_report
+from .scanner.engine import Scanner, default_rules_dir
 from .simulate import run_simulation
 from .vault import DEFAULT_VAULT, Vault, VaultError, apply_removal
 from .watchdog import Monitor
@@ -211,6 +212,33 @@ def build_parser() -> argparse.ArgumentParser:
     )
     compare.add_argument("--json", action="store_true")
     _add_engine_options(compare)
+
+    rules_check = sub.add_parser(
+        "rules-check",
+        help="valida reglas YARA contra muestras infectadas y archivos limpios",
+    )
+    rules_check.add_argument(
+        "--rules",
+        action="append",
+        default=None,
+        metavar="RUTA",
+        help="regla o directorio de reglas (repetible; por defecto rules/yara)",
+    )
+    rules_check.add_argument(
+        "--sample",
+        action="append",
+        required=True,
+        metavar="RUTA",
+        help="muestra que la regla debe detectar (repetible)",
+    )
+    rules_check.add_argument(
+        "--clean",
+        action="append",
+        default=None,
+        metavar="RUTA",
+        help="archivo o directorio limpio que no debe disparar (repetible)",
+    )
+    rules_check.add_argument("--json", action="store_true")
     return parser
 
 
@@ -263,6 +291,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_simulate(args)
     if args.command == "compare":
         return _run_compare(args)
+    if args.command == "rules-check":
+        return _run_rules_check(args)
     if args.command != "scan":
         parser.print_help()
         return 2
@@ -740,6 +770,51 @@ def _run_compare(args: argparse.Namespace) -> int:
         elif report["summary"]["only_a360"] or report["summary"]["only_clamav"]:
             code = 1
     return code
+
+
+def _default_rule_files() -> list[Path]:
+    rules_dir = default_rules_dir()
+    if rules_dir is None:
+        return []
+    return collect_files([rules_dir])
+
+
+def _run_rules_check(args: argparse.Namespace) -> int:
+    rule_files = collect_files([Path(path) for path in (args.rules or [])])
+    if not rule_files:
+        rule_files = _default_rule_files()
+    report = check_rules(
+        rule_files,
+        [Path(path) for path in args.sample],
+        [Path(path) for path in (args.clean or [])],
+    )
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "ok": report.ok,
+                    "error": report.error,
+                    "rule_files": [str(path) for path in report.rule_files],
+                    "samples": [
+                        {"path": str(item.path), "rules": item.rules, "error": item.error}
+                        for item in report.samples
+                    ],
+                    "clean": [
+                        {"path": str(item.path), "rules": item.rules, "error": item.error}
+                        for item in report.clean
+                    ],
+                    "missed": [str(item.path) for item in report.missed],
+                    "false_positives": [str(item.path) for item in report.false_positives],
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+    else:
+        print(render_rules_report(report))
+    if report.error:
+        return 2
+    return 0 if report.ok else 1
 
 
 def _run_simulate(args: argparse.Namespace) -> int:

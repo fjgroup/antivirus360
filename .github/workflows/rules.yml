@@ -1,0 +1,29 @@
+name: Reglas YARA
+
+on:
+  push:
+    paths:
+      - "rules/**"
+      - "daemon/src/antivirus360/rules_check.py"
+      - "daemon/tests/test_rules_quality.py"
+      - ".github/workflows/rules.yml"
+  pull_request:
+    paths:
+      - "rules/**"
+      - "daemon/src/antivirus360/rules_check.py"
+      - "daemon/tests/test_rules_quality.py"
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Instalar dependencias
+        run: pip install "yara-python>=4.3" "pytest>=7"
+      - name: Validar reglas contra muestras y archivos limpios
+        run: pytest -q daemon/tests/test_rules_quality.py
+        env:
+          PYTHONPATH: daemon/src

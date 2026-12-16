@@ -45,6 +45,7 @@ Uso: a360 <comando> [opciones]
   scan-all               escanea todos los sitios vía daemon (registra incidentes)
   analyze                analiza todos los sitios con A360+ClamAV vía daemon
   compare [corpus]       compara detecciones con ClamAV sobre un corpus etiquetado
+  rules-check --sample R valida una regla YARA (detecta muestra, no toca limpios)
   clean <ruta> [--apply] planifica/aplica la limpieza quirúrgica (Vault)
   vault [--site siteN]   lista las copias del Vault
   restore <incidente>    restaura un archivo desde el Vault
@@ -66,6 +67,7 @@ case "$cmd" in
   scan-all)     py daemon scan-all --socket "$SOCKET" "$@" ;;
   analyze)      py daemon analyze --socket "$SOCKET" "$@" ;;
   compare)      "$HERE/a360-compare" "$@" ;;
+  rules-check)  py rules-check "$@" ;;
   clean)        mapfile -t args < <(with_worker "$@"); py clean "${args[@]}" ;;
   vault)        py vault "$@" ;;
   restore)      py restore "$@" ;;

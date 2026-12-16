@@ -99,14 +99,24 @@ a360 scan /ruta/sospechoso.php --rules-dir /root/a360/rules/yara --json
 
 # 2. Comprueba que compilan todas (y cuántos archivos)
 a360 capabilities
+
+# 3. Compuerta de calidad: la regla debe detectar la muestra y no disparar
+#    sobre los archivos limpios de referencia.
+a360 rules-check --rules rules/yara/mi_regla.yar \
+  --sample /ruta/sospechoso.php \
+  --clean daemon/tests/fixtures/clean
 ```
 
-Busca en el JSON `YARA:<tu_regla>`. Si `a360 capabilities` muestra
+`a360 rules-check` devuelve `0` si la regla pasa, `1` si no detecta la muestra o
+dispara sobre un limpio, y `2` si no compila. Busca en el JSON de `scan`
+`YARA:<tu_regla>`. Si `a360 capabilities` muestra
 `error compilando reglas YARA: ...`, corrige la sintaxis.
 
 Prueba siempre la regla contra archivos limpios (WordPress core, themes,
 plugins, un `index.php` normal): una regla que dispara en limpio es un falso
-positivo y puede romper la experiencia del cliente.
+positivo y puede romper la experiencia del cliente. Las reglas del repositorio
+se validan automáticamente con esa misma compuerta en
+`.github/workflows/rules.yml`.
 
 ## 6. Cómo desplegarla
 
@@ -138,11 +148,11 @@ sudo systemctl restart antivirus360d
 | AST | Estructura del código PHP | Extirpa nodos maliciosos y repara. |
 | Aprender | SHA-256 exacto | Solo el archivo idéntico; útil tras revisión. |
 
-## 9. Flujo comunitario (propuesto)
+## 9. Flujo comunitario
 
 1. Enviar un PR con la regla en `rules/yara/` y una muestra de prueba.
-2. Compuerta automática: la regla debe detectar la muestra y **no** disparar
-   sobre archivos limpios.
+2. Compuerta automática (`a360 rules-check` + CI): la regla debe compilar,
+   detectar la muestra y **no** disparar sobre archivos limpios.
 3. Revisión humana antes de mezclar.
 
 Compartir hashes sueltos es más frágil: un falso positivo ajeno afectaría a
