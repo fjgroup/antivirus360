@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS file_cache (
@@ -247,6 +248,32 @@ class StateStore:
             (limit,),
         ).fetchall()
         return [dict(row) for row in rows]
+
+    def prune_comparisons(self, days: int = 180, now: float | None = None) -> int:
+        """Borra comparaciones con más de `days` días (0 desactiva la retención)."""
+        if days <= 0:
+            return 0
+        cutoff = (time.time() if now is None else now) - days * 86400
+        with self._lock:
+            cursor = self._connection.execute(
+                "DELETE FROM comparisons WHERE created_at < ?", (cutoff,)
+            )
+            self._connection.commit()
+            return int(cursor.rowcount or 0)
+
+    def prune_file_cache(self, exists: Callable[[str], bool] | None = None) -> int:
+        """Elimina entradas de la caché cuyo archivo ya no existe en disco."""
+        check = exists or os.path.exists
+        rows = self._connection.execute("SELECT path FROM file_cache").fetchall()
+        stale = [row["path"] for row in rows if not check(row["path"])]
+        if not stale:
+            return 0
+        with self._lock:
+            self._connection.executemany(
+                "DELETE FROM file_cache WHERE path = ?", [(path,) for path in stale]
+            )
+            self._connection.commit()
+        return len(stale)
 
     def list_comparison_rows(self, run_id: str, limit: int = 1000) -> list[dict[str, Any]]:
         rows = self._connection.execute(

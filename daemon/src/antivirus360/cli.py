@@ -158,6 +158,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--state-db", type=Path, default=Path("/var/lib/antivirus360/state.db")
     )
     daemon_run.add_argument(
+        "--retention-days",
+        type=int,
+        default=180,
+        help="días que se conservan las comparaciones A360 vs ClamAV (0 = sin límite)",
+    )
+    daemon_run.add_argument(
         "--watch",
         action="append",
         default=None,
@@ -168,6 +174,12 @@ def build_parser() -> argparse.ArgumentParser:
     _add_engine_options(daemon_run)
     daemon_status = daemon_sub.add_parser("status", help="consulta el demonio en ejecución")
     daemon_status.add_argument(
+        "--socket", type=Path, default=Path("/run/antivirus360/daemon.sock")
+    )
+    daemon_prune = daemon_sub.add_parser(
+        "prune", help="purga comparaciones antiguas y caché huérfana"
+    )
+    daemon_prune.add_argument(
         "--socket", type=Path, default=Path("/run/antivirus360/daemon.sock")
     )
     daemon_scan_all = daemon_sub.add_parser(
@@ -836,6 +848,8 @@ def _run_simulate(args: argparse.Namespace) -> int:
 def _run_daemon(args: argparse.Namespace) -> int:
     if args.daemon_command == "status":
         return _daemon_status(args.socket)
+    if args.daemon_command == "prune":
+        return _daemon_prune(args.socket)
     if args.daemon_command == "scan-all":
         return _daemon_scan_all(args.socket, args.virtual_root)
     if args.daemon_command == "analyze":
@@ -863,6 +877,7 @@ def _run_daemon(args: argparse.Namespace) -> int:
         socket_group=args.socket_group,
         watch_paths=tuple(Path(path) for path in (args.watch or [])),
         watch_debounce=args.watch_debounce,
+        retention_days=args.retention_days,
     )
     try:
         run_daemon(daemon_config, scanner)
@@ -882,6 +897,23 @@ def _daemon_status(socket_path: Path) -> int:
         return 2
     print(json.dumps(response, indent=2, ensure_ascii=False))
     return 0 if response.get("ok") else 2
+
+
+def _daemon_prune(socket_path: Path) -> int:
+    try:
+        response = _daemon_request(socket_path, {"cmd": "prune"}, timeout=120)
+    except (OSError, ValueError) as exc:
+        print(f"a360: no se pudo conectar al demonio: {exc}", file=sys.stderr)
+        return 2
+    if not response.get("ok"):
+        print(f"a360: {response.get('error', 'error del demonio')}", file=sys.stderr)
+        return 2
+    data = response.get("data", {})
+    print(
+        f"Purga completada: {data.get('comparisons', 0)} comparación(es) antiguas, "
+        f"{data.get('cache', 0)} entrada(s) de caché huérfana(s)."
+    )
+    return 0
 
 
 def _daemon_analyze(socket_path: Path) -> int:

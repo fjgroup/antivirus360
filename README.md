@@ -6,7 +6,7 @@ El pilar del proyecto es extirpar únicamente el código malicioso de archivos l
 
 ## Estado
 
-Fases 1–5 implementadas (v1 en desarrollo), validadas en el laboratorio ApisCP (`192.168.1.101`, Rocky Linux 9.8, PHP 8.4, Python 3.9) y contra MariaDB 11.4 real: CLI `a360` de escaneo **solo lectura**, worker AST en PHP, reglas YARA, **Vault** con snapshot + `diff` + rollback, escritura atómica, comandos `clean`/`restore`/`vault`, **verificación por checksums oficiales de WordPress** con restauración segura, **auditoría de Joomla/Moodle/Laravel**, **limpiador de bases de datos** consciente de la serialización PHP con snapshot de fila en el Vault, **watchdog en tiempo real** (`fanotify` + cola de debounce + caché SQLite WAL), **demonio `antivirus360d`** con API JSON sobre Unix Socket, control de acceso por `SO_PEERCRED` y autorización por sitio, watchdog integrado, métricas de consumo y unidad `systemd` endurecida; WAF de Virtual Patching validado en vivo, Snuffleupagus compilado y validado, WebShield Nivel A (jaula Fail2ban + firewall), simulación de ataque end-to-end con `a360 simulate`, y **app del panel ApisCP** (`apps/antivirus360` + módulo `antivirus360`) con vista Blade validada en el panel real (menú, estado del daemon, incidentes y formulario de escaneo con CSRF). 135 pruebas automatizadas; el demonio consume ~29–38 MB RSS en la VM. La UI ya muestra el resultado del escaneo, permite restaurar del Vault, gestionar la lista blanca y desinstalar (solo administrador), y el ciclo completo desinstalar → reinstalar está validado en el laboratorio.
+Fases 1–5 implementadas (v1 en desarrollo), validadas en el laboratorio ApisCP (`192.168.1.101`, Rocky Linux 9.8, PHP 8.4, Python 3.9) y contra MariaDB 11.4 real: CLI `a360` de escaneo **solo lectura**, worker AST en PHP, reglas YARA, **Vault** con snapshot + `diff` + rollback, escritura atómica, comandos `clean`/`restore`/`vault`, **verificación por checksums oficiales de WordPress** con restauración segura, **auditoría de Joomla/Moodle/Laravel**, **limpiador de bases de datos** consciente de la serialización PHP con snapshot de fila en el Vault, **watchdog en tiempo real** (`fanotify` + cola de debounce + caché SQLite WAL), **demonio `antivirus360d`** con API JSON sobre Unix Socket, control de acceso por `SO_PEERCRED` y autorización por sitio, watchdog integrado, métricas de consumo y unidad `systemd` endurecida; WAF de Virtual Patching validado en vivo, Snuffleupagus compilado y validado, WebShield Nivel A (jaula Fail2ban + firewall), simulación de ataque end-to-end con `a360 simulate`, y **app del panel ApisCP** (`apps/antivirus360` + módulo `antivirus360`) con vista Blade validada en el panel real (menú, estado del daemon, incidentes y formulario de escaneo con CSRF). 140 pruebas automatizadas; el demonio consume ~29–38 MB RSS en la VM. La UI ya muestra el resultado del escaneo, permite restaurar del Vault, gestionar la lista blanca y desinstalar (solo administrador), y el ciclo completo desinstalar → reinstalar está validado en el laboratorio.
 
 ## Inicio rápido (desarrollo)
 
@@ -76,6 +76,15 @@ El instalador es idempotente (instala o actualiza). `a360 install` vuelve a ejec
 | `A360_STATE_DIR` | Estado: incidentes, Vault, lista blanca, caché del watchdog | `/var/lib/antivirus360` |
 | `A360_SOCKET_DIR` | Socket Unix del daemon | `/.socket/antivirus360` |
 | `APNSCP_ROOT` | Instalación de ApisCP | `/usr/local/apnscp` |
+
+### Datos y retención
+
+- Todo el estado vive en SQLite WAL (`/var/lib/antivirus360/state.db`); no depende de MariaDB.
+- Las comparaciones A360 vs ClamAV se conservan **6 meses** por defecto. El daemon purga lo antiguo al arrancar y una vez al día; también se puede lanzar a mano con `a360 prune`.
+- La retención se configura con `--retention-days` en la unidad `antivirus360d.service` (`180` por defecto; `0` = sin límite).
+- La caché de archivos (`file_cache`) huérfana (rutas que ya no existen) se limpia en la misma purga.
+- Los incidentes desaparecen al limpiar/restaurar el archivo; los snapshots reparables quedan en el Vault.
+- Copia de seguridad: `sqlite3 /var/lib/antivirus360/state.db ".backup '/root/a360-state.db'"` y el directorio `/var/lib/antivirus360/vault/`.
 
 ## Desinstalación
 

@@ -43,6 +43,10 @@ class DaemonConfig:
     watch_debounce: float = 0.15
     panel_user: str = "apnscp"
     vault_dir: Path = Path("/var/lib/antivirus360/vault")
+    # Retención del historial de comparaciones A360 vs ClamAV (0 = sin límite).
+    retention_days: int = 180
+    # Cada cuánto se purga en segundo plano (0 = solo al arrancar y a mano).
+    prune_interval: float = 86400.0
 
 
 class Daemon:
@@ -104,6 +108,10 @@ class Daemon:
             if not isinstance(run_id, str) or not run_id:
                 return {"ok": False, "error": "falta run_id"}
             return {"ok": True, "data": self.state.list_comparison_rows(run_id)}
+        if command == "prune":
+            if peer_uid != 0 and not self._is_panel(peer_uid):
+                return {"ok": False, "error": "no autorizado"}
+            return {"ok": True, "data": self._prune_state()}
         if command in {"learn_hash", "hash_blacklist", "unlearn_hash"}:
             if peer_uid != 0 and not self._is_panel(peer_uid):
                 return {"ok": False, "error": "no autorizado"}
@@ -457,6 +465,26 @@ class Daemon:
             },
         }
 
+    def _prune_state(self) -> dict[str, int]:
+        """Purga comparaciones antiguas y caché de archivos que ya no existen."""
+        comparisons = self.state.prune_comparisons(self.config.retention_days)
+        cache = self.state.prune_file_cache()
+        return {"comparisons": comparisons, "cache": cache}
+
+    async def _prune_loop(self) -> None:
+        interval = self.config.prune_interval
+        if interval <= 0:
+            return
+        try:
+            while True:
+                await asyncio.sleep(interval)
+                try:
+                    self._prune_state()
+                except Exception:
+                    pass
+        except asyncio.CancelledError:
+            return
+
     def _refresh_hash_blacklist(self) -> None:
         self.scanner.config.hash_blacklist = frozenset(self.state.hashes())
         self.scanner.config.hash_blacklist_sizes = frozenset(self.state.hash_sizes())
@@ -641,9 +669,15 @@ class Daemon:
                 pass
         self._start_watchdog()
         try:
+            self._prune_state()
+        except Exception:
+            pass
+        prune_task = asyncio.create_task(self._prune_loop())
+        try:
             async with server:
                 await self._stop.wait()
         finally:
+            prune_task.cancel()
             self._stop_watchdog()
             self.state.close()
             try:
