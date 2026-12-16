@@ -165,17 +165,21 @@ Para borrar también los datos tras usarlo: `sudo a360 uninstall --yes --purge`.
 
 ## Estado del proyecto
 
-**Versión 1, en desarrollo activo.** Es funcional y está validada de punta a punta en un laboratorio con ApisCP 8 (Rocky Linux 9.8, PHP 8.4, Python 3.9) y MariaDB 11.4: instalación, panel, escaneo, limpieza quirúrgica, Vault/rollback, comparador con ClamAV, timers, desinstalación y reinstalación. Se sigue mejorando; el autor no garantiza su idoneidad para todo entorno (ver [`LICENSE`](LICENSE)).
+**Versión 1, en desarrollo activo.** Es funcional y está validada de punta a punta en un laboratorio con ApisCP 8 (Rocky Linux 9.8, PHP 8.4, Python 3.9) y MariaDB 11.4: instalación, panel, escaneo, limpieza quirúrgica, Vault/rollback, comparador con ClamAV, timers, desinstalación y reinstalación. Calidad: **140 pruebas automatizadas**; el daemon consume ~29–38 MB RSS en la VM.
 
-Fases implementadas:
+**Qué está implementado:** motor de escaneo (YARA, heurísticas, AST PHP), Vault con rollback, checksums de CMS, limpieza de bases de datos, daemon con socket Unix y watchdog `fanotify`, WAF/Virtual Patching, Snuffleupagus, WebShield Nivel A (Fail2ban + firewall), panel de administrador y clientes, timers automáticos y licencia MIT.
 
-- Fase 1: motor de escaneo, reglas YARA y worker AST de PHP.
-- Fase 2: Vault, checksums de CMS y limpieza de bases de datos.
-- Fase 3: daemon `antivirus360d`, socket Unix y watchdog `fanotify`.
-- Fase 4: WAF/Virtual Patching, Snuffleupagus y WebShield Nivel A.
-- Fase 5: panel ApisCP (administrador y clientes), licencia y documentación.
+**Qué falta por implementar o mejorar:**
 
-Calidad: **140 pruebas automatizadas**; el daemon consume ~29–38 MB RSS en la VM.
+- **Validación en un VPS de producción real:** hasta ahora solo se ha probado en el laboratorio; falta desplegarlo y observarlo en un servidor real durante algunas semanas.
+- **Notificaciones externas vía Argos:** A360 instala el chequeo de Monit, pero los avisos por un canal externo (ntfy, Pushover, Slack, etc.) requieren configurar `/root/.argos.conf` en el servidor; sin eso, no salen alertas.
+- **Rollback automático de filas de base de datos:** la limpieza de BD guarda un snapshot de la fila en el Vault, pero restaurarla hoy es manual (no hay rollback automático como en archivos).
+- **WebShield Nivel B:** el proxy con desafío JavaScript Proof-of-Work no está implementado.
+- **Endurecimiento del canal panel–daemon:** hoy se protege con el socket Unix, permisos y autorización por `SO_PEERCRED`/sitio; falta añadir firma HMAC con secreto compartido.
+- **Reglas YARA comunitarias:** el flujo de PR con compuerta de calidad (`a360 rules-check` + CI) ya existe; falta ampliar el conjunto de reglas.
+- **Snuffleupagus:** las opciones agresivas quedan opt-in y no se activan por defecto.
+
+El autor no garantiza su idoneidad para todo entorno (ver [`LICENSE`](LICENSE)).
 
 ---
 
