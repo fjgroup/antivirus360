@@ -19,7 +19,12 @@ EXPECTED = {
     "php/infected_wp_config.php": "A360_PHP_Hex_Include",
     "php/obfuscated_constant.php": "A360_PHP_Decoder_Sink",
     "php/preg_e_real.php": "A360_PHP_Preg_Replace_E",
+    "php/superglobal_include.php": "A360_PHP_Superglobal_Include",
+    "php/encoded_shell.php": "A360_PHP_Encoded_Shell_Request",
+    "php/create_function_request.php": "A360_PHP_Create_Function_Request",
     "js/skimmer.js": "A360_JS_Packer_Eval",
+    "js/atob_eval.js": "A360_JS_Atob_Eval",
+    "js/miner.js": "A360_JS_Crypto_Miner",
     "htaccess/.htaccess": "A360_Htaccess_Php_Injection",
 }
 

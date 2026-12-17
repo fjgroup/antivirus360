@@ -13,6 +13,7 @@ rule A360_Htaccess_Php_Injection
         $prepend = /auto_(prepend|append)_file/ nocase
         $addtype = /AddType\s+application\/x-httpd-php/ nocase
         $handler = /AddHandler\s+application\/x-httpd-php/ nocase
+        $sethandler = /SetHandler\s+application\/x-httpd-php/ nocase
     condition:
         any of them
 }

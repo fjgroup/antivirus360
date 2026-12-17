@@ -88,6 +88,58 @@ rule A360_PHP_Preg_Replace_E
         $a
 }
 
+rule A360_PHP_Superglobal_Include
+{
+    meta:
+        description = "include/require of HTTP request input"
+        severity = "critical"
+        remediation = "surgical"
+        family = "webshell"
+    strings:
+        $a = /(include|require)(_once)?\s*\(?\s*\$_(POST|GET|REQUEST|COOKIE)/ nocase
+    condition:
+        $a
+}
+
+rule A360_PHP_Encoded_Shell_Request
+{
+    meta:
+        description = "OS command execution over an encoded HTTP request value"
+        severity = "critical"
+        remediation = "surgical"
+        family = "webshell"
+    strings:
+        $a = /(system|shell_exec|passthru|popen|proc_open|exec)\s*\(\s*(base64_decode|gzinflate|gzuncompress|str_rot13|hex2bin)\s*\(\s*\$_(POST|GET|REQUEST|COOKIE)/ nocase
+    condition:
+        $a
+}
+
+rule A360_PHP_Create_Function_Request
+{
+    meta:
+        description = "create_function fed with HTTP request input"
+        severity = "critical"
+        remediation = "surgical"
+        family = "webshell"
+    strings:
+        $a = /create_function\s*\([^;]{0,200}\$_(POST|GET|REQUEST|COOKIE)/ nocase
+    condition:
+        $a
+}
+
+rule A360_PHP_Remote_Include
+{
+    meta:
+        description = "include/require from a remote HTTP(S) URL"
+        severity = "high"
+        remediation = "review"
+        family = "backdoor"
+    strings:
+        $a = /(include|require)(_once)?\s*\(?\s*["']https?:\/\// nocase
+    condition:
+        $a
+}
+
 rule A360_PHP_Known_Webshell_Markers
 {
     meta:

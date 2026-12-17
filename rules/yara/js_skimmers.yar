@@ -43,6 +43,36 @@ rule A360_JS_Long_FromCharCode
         $a
 }
 
+rule A360_JS_Eval_Decode_Chain
+{
+    meta:
+        description = "eval of decoded JavaScript string"
+        severity = "critical"
+        remediation = "review"
+        family = "js_skimmer"
+    strings:
+        $a = /eval\s*\(\s*(decodeURIComponent|decodeURI|escape)\s*\(/ nocase
+    condition:
+        $a
+}
+
+rule A360_JS_Crypto_Miner
+{
+    meta:
+        description = "Browser cryptominer indicators"
+        severity = "high"
+        remediation = "review"
+        family = "cryptominer"
+    strings:
+        $ch = "CoinHive" nocase
+        $wm = "webminepool" nocase
+        $cp = "crypto-loot" nocase
+        $cn = "cryptonight" nocase
+        $worker = "new Worker" nocase
+    condition:
+        any of ($ch, $wm, $cp) or ($cn and $worker)
+}
+
 rule A360_JS_Crypto_Skimmer
 {
     meta:
