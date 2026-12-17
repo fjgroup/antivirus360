@@ -16,6 +16,9 @@ FAN_CLASS_NOTIF = 0x00000000
 
 FAN_MARK_ADD = 0x00000001
 FAN_MARK_MOUNT = 0x00000010
+# A nivel de superbloque: recibe eventos aunque el daemon viva en un mount
+# namespace distinto (systemd) al de los tenants.
+FAN_MARK_FILESYSTEM = 0x00000100
 
 FAN_MODIFY = 0x00000002
 FAN_CLOSE_WRITE = 0x00000008
@@ -121,7 +124,7 @@ class FanotifySource:
         self.degraded: list[str] = []
         targets = self._targets()
         for target in targets:
-            self._mark(target)
+            self._mark(target, filesystem=self._filesystem_mark(target))
         if not self.mounts and self.mask & FAN_MOVED_TO:
             # Kernels antiguos (o grupos sin FAN_REPORT_FID) rechazan
             # FAN_MOVED_TO: se conserva FAN_CLOSE_WRITE en vez de perder el
@@ -130,17 +133,29 @@ class FanotifySource:
             self.mark_errors.clear()
             self.degraded.append("FAN_MOVED_TO no soportado; solo FAN_CLOSE_WRITE")
             for target in targets:
-                self._mark(target)
+                self._mark(target, filesystem=self._filesystem_mark(target))
         if not self.mounts:
             os.close(self.fd)
             detail = "; ".join(self.mark_errors[:6]) if self.mark_errors else "sin mounts"
             raise OSError(errno.EINVAL, f"fanotify: no se pudo marcar ningún mount ({detail})")
         self.overflow = False
 
-    def _mark(self, target: Path) -> bool:
-        result = self._libc.fanotify_mark(
-            self.fd, FAN_MARK_ADD | FAN_MARK_MOUNT, self.mask, AT_FDCWD, str(target).encode()
+    def _filesystem_mark(self, target: Path) -> bool:
+        """True para mounts de sitio: se marcan por superbloque, no por mount."""
+        return any(
+            target != path and path in target.parents for path in self.paths
         )
+
+    def _mark(self, target: Path, *, filesystem: bool = False) -> bool:
+        flags = FAN_MARK_ADD | (FAN_MARK_FILESYSTEM if filesystem else FAN_MARK_MOUNT)
+        result = self._libc.fanotify_mark(
+            self.fd, flags, self.mask, AT_FDCWD, str(target).encode()
+        )
+        if result != 0 and filesystem:
+            # Kernel sin FAN_MARK_FILESYSTEM: se intenta al menos el mount.
+            result = self._libc.fanotify_mark(
+                self.fd, FAN_MARK_ADD | FAN_MARK_MOUNT, self.mask, AT_FDCWD, str(target).encode()
+            )
         if result != 0:
             code = ctypes.get_errno()
             self.mark_errors.append(f"{target}: {os.strerror(code)}")
@@ -167,7 +182,7 @@ class FanotifySource:
         for target in self._targets():
             if str(target) in self.mounts:
                 continue
-            if self._mark(target):
+            if self._mark(target, filesystem=self._filesystem_mark(target)):
                 added.append(str(target))
         return added
 
