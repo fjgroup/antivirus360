@@ -28,7 +28,9 @@ ProtectSystem=full
 # /run/mysqld (socket de MariaDB), /run/clamd.scan (socket de ClamAV) y
 # /var/spool/postfix (cola de correo) permiten escanear BD, antivirus y email.
 # El prefijo '-' evita que el daemon no arranque si alguno no está instalado.
-ReadWritePaths=/var/lib/antivirus360 /run/antivirus360 /.socket/antivirus360 /etc/antivirus360 -/run/mysqld -/run/clamd.scan -/var/spool/postfix
+# /etc/httpd/conf contiene los include por sitio donde el panel escribe sus
+# excepciones WAF (SecRuleRemoveById).
+ReadWritePaths=/var/lib/antivirus360 /run/antivirus360 /.socket/antivirus360 /etc/antivirus360 /etc/httpd/conf -/run/mysqld -/run/clamd.scan -/var/spool/postfix
 ProtectHome=false
 # Hardening adicional: solo las capacidades necesarias (fanotify usa SYS_ADMIN;
 # la limpieza conserva dueño/permisos con CHOWN/FOWNER y DAC para leer sitios).
