@@ -1,6 +1,6 @@
 # Antivirus360 — Suite de Seguridad y Limpieza Quirúrgica para ApisCP
 
-> **Estado:** v1 en desarrollo activo, funcional y validada en laboratorio (las últimas mejoras —correo, HMAC, rollback de BD y WebShield Nivel B— están pendientes de validar en la VM).
+> **Estado:** v1 en desarrollo activo, funcional y validada en laboratorio (últimas mejoras —correo, HMAC, rollback de filas de BD y WebShield Nivel B— desplegadas y probadas en la VM; pendiente el ciclo final de reinstalación limpia y la validación en un VPS real).
 >
 > **Entorno de Laboratorio:** VirtualBox Linux (`192.168.1.101`)
 >

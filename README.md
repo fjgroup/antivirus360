@@ -176,13 +176,13 @@ Para borrar también los datos tras usarlo: `sudo a360 uninstall --yes --purge`.
 
 ## Estado del proyecto
 
-**Versión 1, en desarrollo activo.** Es funcional y está validada de punta a punta en un laboratorio con ApisCP 8 (Rocky Linux 9.8, PHP 8.4, Python 3.9) y MariaDB 11.4: instalación, panel, escaneo, limpieza quirúrgica, Vault/rollback, comparador con ClamAV, timers, desinstalación y reinstalación. Calidad: **172 pruebas automatizadas** (1 omitida por depender de binarios locales); el daemon consume ~29–38 MB RSS en la VM.
+**Versión 1, en desarrollo activo.** Es funcional y está validada de punta a punta en un laboratorio con ApisCP 8 (Rocky Linux 9.8, PHP 8.4, Python 3.9) y MariaDB 11.4: instalación, panel, escaneo, limpieza quirúrgica, Vault/rollback, comparador con ClamAV, timers, desinstalación y reinstalación. Calidad: **173 pruebas automatizadas** (1 omitida por depender de binarios locales); el daemon consume ~29–38 MB RSS en la VM.
 
 **Qué está implementado:** motor de escaneo (YARA ampliado con webshells PHP, skimmers JS, mineros y `.htaccess`, heurísticas, AST PHP), Vault con rollback de archivos y de filas de BD, checksums de CMS, limpieza de bases de datos, daemon con socket Unix, watchdog `fanotify` y firmas HMAC, avisos por correo al administrador, WAF/Virtual Patching y reglas de Snuffleupagus/Fail2ban listas en el repositorio, WebShield Nivel A (Fail2ban) y Nivel B (proxy con desafío JS opt-in), panel de administrador y clientes, timers automáticos y licencia MIT.
 
 **Qué falta por implementar o mejorar:**
 
-- **Validar en la VM las últimas mejoras:** el laboratorio VirtualBox estaba apagado al integrar avisos por correo, HMAC, rollback de BD, WebShield Nivel B y reglas YARA nuevas; hay que desplegar desde GitHub y pasar el ciclo instalar → verificar → desinstalar → reinstalar cuando vuelva a estar en línea.
+- **Ciclo final desde cero en el laboratorio:** las últimas mejoras (avisos por correo, HMAC, rollback de filas de BD, WebShield Nivel B y reglas YARA) ya están desplegadas y probadas en la VM; falta repetir el ciclo completo instalar → verificar → desinstalar sin residuos → reinstalar cuando se cierre el desarrollo.
 - **Validación en un VPS de producción real:** hasta ahora solo se ha probado en el laboratorio; falta desplegarlo y observarlo en un servidor real durante algunas semanas.
 - **Notificaciones externas vía Argos:** los avisos por correo salen por el MTA local del servidor; para canales externos (ntfy, Pushover, Slack, etc.) sigue haciendo falta configurar `/root/.argos.conf`. Sin eso, Argos no envía alertas externas.
 - **Instalación automática de capas opt-in:** las reglas de ModSecurity, Fail2ban y Snuffleupagus están en el repositorio, pero el instalador no las aplica ni compila Snuffleupagus (requiere compilar la extensión Zend por versión de PHP). Las opciones agresivas de Snuffleupagus (`unserialize_hmac`, `readonly_exec`, `global_strict`, bloqueo de `eval`) quedan comentadas y opt-in; nada se desactiva automáticamente.
