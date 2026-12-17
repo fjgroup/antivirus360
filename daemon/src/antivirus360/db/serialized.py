@@ -2,6 +2,10 @@
 
 Objects are never instantiated: they are represented as PhpObject values.
 Lengths are byte-based (UTF-8), matching PHP's serialize().
+
+Strings are decoded with ``surrogateescape`` so arbitrary bytes (Latin-1,
+binary payloads) survive a parse/serialize round trip unchanged instead of
+being silently corrupted by ``errors="replace"``.
 """
 
 from __future__ import annotations
@@ -23,6 +27,32 @@ class PhpObject:
     properties: dict[Any, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class PhpReference:
+    """PHP ``R:id;`` (value reference) or ``r:id;`` (object reference)."""
+
+    kind: str
+    target: int
+
+
+@dataclass(frozen=True)
+class PhpEnum:
+    """PHP 8.1 enum case: ``E:len:"Enum:Case";``."""
+
+    name: str
+
+
+@dataclass(frozen=True)
+class PhpCustom:
+    """``C:len:"ClassName":payload_len:{payload}`` (Serializable interface).
+
+    The payload is opaque: it is preserved verbatim and never transformed.
+    """
+
+    class_name: str
+    payload: str
+
+
 def looks_serialized(value: str) -> bool:
     stripped = value.strip()
     if len(stripped) < 2:
@@ -31,11 +61,11 @@ def looks_serialized(value: str) -> bool:
         return True
     if stripped[1] != ":":
         return False
-    return stripped[0] in "abidsO" and stripped[-1] in ";}"
+    return stripped[0] in "abidsOCE" and stripped[-1] in ";}"
 
 
 def unserialize(data: str) -> Any:
-    parser = _Parser(data.encode("utf-8"))
+    parser = _Parser(data.encode("utf-8", "surrogateescape"))
     value = parser.parse()
     if parser.pos != len(parser.data):
         raise SerializationError("datos extra al final de la cadena serializada")
@@ -52,11 +82,24 @@ def serialize(value: Any) -> str:
     if isinstance(value, float):
         return f"d:{value!r};"
     if isinstance(value, str):
-        raw = value.encode("utf-8")
+        raw = value.encode("utf-8", "surrogateescape")
         return f's:{len(raw)}:"{value}";'
+    if isinstance(value, PhpReference):
+        return f"{value.kind}:{value.target};"
+    if isinstance(value, PhpEnum):
+        raw_name = value.name.encode("utf-8", "surrogateescape")
+        return f'E:{len(raw_name)}:"{value.name}";'
+    if isinstance(value, PhpCustom):
+        class_name = value.class_name
+        payload = value.payload
+        raw_payload = payload.encode("utf-8", "surrogateescape")
+        return (
+            f'C:{len(class_name.encode("utf-8", "surrogateescape"))}:"{class_name}":'
+            f"{len(raw_payload)}:{{{payload}}}"
+        )
     if isinstance(value, PhpObject):
         props = "".join(serialize(key) + serialize(item) for key, item in value.properties.items())
-        return f'O:{len(value.class_name.encode("utf-8"))}:"{value.class_name}":{len(value.properties)}:{{{props}}}'
+        return f'O:{len(value.class_name.encode("utf-8", "surrogateescape"))}:"{value.class_name}":{len(value.properties)}:{{{props}}}'
     if isinstance(value, dict):
         body = "".join(serialize(key) + serialize(item) for key, item in value.items())
         return f"a:{len(value)}:{{{body}}}"
@@ -137,6 +180,14 @@ class _Parser:
             return out
         if kind == b"O":
             return self._parse_object(depth)
+        if kind == b"C":
+            return self._parse_custom()
+        if kind == b"E":
+            return self._parse_enum()
+        if kind in (b"r", b"R"):
+            self._expect(b":")
+            target = int(self._read_until(b";"))
+            return PhpReference(kind.decode("ascii"), target)
         raise SerializationError(f"tipo no soportado: {kind!r}")
 
     def _parse_string(self) -> str:
@@ -150,13 +201,13 @@ class _Parser:
             raise SerializationError("cadena truncada")
         self.pos += length
         self._expect(b'";')
-        return raw.decode("utf-8", "replace")
+        return raw.decode("utf-8", "surrogateescape")
 
     def _parse_object(self, depth: int) -> PhpObject:
         self._expect(b":")
         name_len = int(self._read_until(b":"))
         self._expect(b'"')
-        name = self.data[self.pos : self.pos + name_len].decode("utf-8", "replace")
+        name = self.data[self.pos : self.pos + name_len].decode("utf-8", "surrogateescape")
         self.pos += name_len
         self._expect(b'":')
         count = int(self._read_until(b":"))
@@ -167,6 +218,37 @@ class _Parser:
             props[key] = self.parse(depth + 1)
         self._expect(b"}")
         return PhpObject(name, props)
+
+    def _parse_custom(self) -> PhpCustom:
+        self._expect(b":")
+        name_len = int(self._read_until(b":"))
+        self._expect(b'"')
+        name = self.data[self.pos : self.pos + name_len].decode("utf-8", "surrogateescape")
+        self.pos += name_len
+        self._expect(b'":')
+        payload_len = int(self._read_until(b":"))
+        if payload_len < 0 or payload_len > MAX_STRING:
+            raise SerializationError("longitud de payload inválida")
+        self._expect(b"{")
+        raw = self.data[self.pos : self.pos + payload_len]
+        if len(raw) != payload_len:
+            raise SerializationError("payload truncado")
+        self.pos += payload_len
+        self._expect(b"}")
+        return PhpCustom(name, raw.decode("utf-8", "surrogateescape"))
+
+    def _parse_enum(self) -> PhpEnum:
+        self._expect(b":")
+        length = int(self._read_until(b":"))
+        if length < 0 or length > MAX_STRING:
+            raise SerializationError("longitud de enum inválida")
+        self._expect(b'"')
+        raw = self.data[self.pos : self.pos + length]
+        if len(raw) != length:
+            raise SerializationError("enum truncado")
+        self.pos += length
+        self._expect(b'";')
+        return PhpEnum(raw.decode("utf-8", "surrogateescape"))
 
     def _read(self, count: int) -> bytes:
         chunk = self.data[self.pos : self.pos + count]

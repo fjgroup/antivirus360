@@ -592,32 +592,59 @@ class Daemon:
             ]
 
     def _clean_path(self, path: Path, site: str) -> dict[str, Any]:
-        """Aplica solo extirpaciones AST de alta confianza, con copia previa en el Vault."""
+        """Aplica extirpaciones AST de alta confianza o cuarentena, con copia previa en el Vault."""
         report = self.scanner.scan(path)
         applied: list[dict[str, Any]] = []
         skipped: list[dict[str, Any]] = []
         errors: list[str] = []
         for result in report.results:
             removal = (result.ast or {}).get("removal")
-            if not isinstance(removal, dict) or not removal.get("ranges"):
-                continue
-            ranges = removal["ranges"]
-            rule_ids = sorted(
-                {str(rule) for item in ranges for rule in item.get("rule_ids", [])}
-            )
+            ranges = removal.get("ranges") if isinstance(removal, dict) else None
+            if not isinstance(ranges, list):
+                ranges = []
+            rule_ids = sorted({finding.rule_id for finding in result.findings})
             record: dict[str, Any] = {
                 "path": str(result.path),
                 "logical_path": result.logical_path,
-                "confidence": str(removal.get("confidence", "low")),
+                "confidence": str(removal.get("confidence", "low")) if isinstance(removal, dict) else "low",
                 "ranges": len(ranges),
                 "rule_ids": rule_ids,
             }
+            quarantine_reason: str | None = None
+            if getattr(result, "kind", "other") == "php_disguised":
+                quarantine_reason = "archivo no-PHP con código PHP"
+            elif (
+                ranges
+                and record["confidence"] == "high"
+                and removal.get("lint_ok") is True
+                and removal.get("would_empty") is True
+            ):
+                quarantine_reason = "el archivo quedaría vacío"
+            if quarantine_reason is not None:
+                record["reason"] = quarantine_reason
+                try:
+                    entry = self.vault.quarantine(
+                        path=result.path,
+                        site=site,
+                        rule_ids=rule_ids,
+                        logical_path=result.logical_path,
+                        expected_sha256=result.sha256,
+                    )
+                except (OSError, VaultError) as exc:
+                    record["error"] = str(exc)
+                    errors.append(f"{result.path}: {exc}")
+                    skipped.append(record)
+                    continue
+                record["action"] = "quarantine"
+                record["incident_id"] = entry.incident_id
+                applied.append(record)
+                # El archivo ya no está: los incidentes del path dejan de aplicar.
+                self.state.clear_incidents(str(result.path), site)
+                continue
+            if not ranges:
+                continue
             if record["confidence"] != "high" or removal.get("lint_ok") is not True:
                 record["reason"] = "requiere revisión manual"
-                skipped.append(record)
-                continue
-            if removal.get("would_empty") is True:
-                record["reason"] = "el archivo quedaría vacío; requiere cuarentena"
                 skipped.append(record)
                 continue
             try:

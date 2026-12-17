@@ -21,6 +21,7 @@ from ..vault import Vault, atomic_write, unified_diff
 
 CHECKSUMS_URL = "https://api.wordpress.org/core/checksums/1.0/?version={version}&locale={locale}"
 PACKAGE_URL = "https://wordpress.org/wordpress-{version}.tar.gz"
+LOCALIZED_PACKAGE_URL = "https://{lang}.wordpress.org/wordpress-{version}-{locale}.tar.gz"
 IGNORED_ROOT_FILES = {"wp-config.php", ".htaccess", ".user.ini", ".htpasswd"}
 _VERSION_RE = re.compile(r"\$wp_version\s*=\s*['\"]([^'\"]+)['\"]")
 _LOCALE_RE = re.compile(r"\$wp_local_package\s*=\s*['\"]([^'\"]+)['\"]")
@@ -156,16 +157,18 @@ def verify_wordpress(
         return report
 
     present: set[str] = set()
-    for relative, path in _core_files(installation.root):
-        present.add(relative)
-        expected = manifest.get(relative)
-        if expected is None:
-            if relative not in IGNORED_ROOT_FILES:
-                report.extra.append(WpFileStatus(relative, "extra"))
+    for relative, expected in manifest.items():
+        path = installation.root / relative
+        if not path.is_file() or path.is_symlink():
             continue
+        present.add(relative)
         actual = _md5_file(path)
         if actual != expected:
             report.modified.append(WpFileStatus(relative, "modified", expected, actual))
+
+    for relative, _path in _core_files(installation.root):
+        if relative not in manifest and relative not in IGNORED_ROOT_FILES:
+            report.extra.append(WpFileStatus(relative, "extra"))
 
     for relative, expected in manifest.items():
         if relative not in present:
@@ -177,17 +180,36 @@ def verify_wordpress(
     return report
 
 
-def download_package(version: str, cache_dir: Path, *, timeout: float = 60.0) -> Path:
-    destination = cache_dir / f"wordpress-{_safe(version)}.tar.gz"
+def download_package(
+    version: str, cache_dir: Path, *, locale: str = "en_US", timeout: float = 60.0
+) -> Path:
+    destination = cache_dir / f"wordpress-{_safe(version)}-{_safe(locale)}.tar.gz"
+    legacy = cache_dir / f"wordpress-{_safe(version)}.tar.gz"
     if destination.is_file():
         return destination
+    if locale == "en_US" and legacy.is_file():
+        return legacy
     cache_dir.mkdir(parents=True, exist_ok=True)
-    url = PACKAGE_URL.format(version=version)
-    request = urllib.request.Request(url, headers={"User-Agent": f"Antivirus360/{__version__}"})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        data = response.read()
-    atomic_write(destination, data)
-    return destination
+    urls: list[str] = []
+    if locale and locale != "en_US":
+        urls.append(
+            LOCALIZED_PACKAGE_URL.format(
+                lang=locale.split("_")[0], version=version, locale=locale
+            )
+        )
+    urls.append(PACKAGE_URL.format(version=version))
+    last_error: Exception | None = None
+    for url in urls:
+        request = urllib.request.Request(url, headers={"User-Agent": f"Antivirus360/{__version__}"})
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                data = response.read()
+        except Exception as exc:  # el paquete localizado puede no existir
+            last_error = exc
+            continue
+        atomic_write(destination, data)
+        return destination
+    raise WordpressError(f"no se pudo descargar el paquete de WordPress: {last_error}")
 
 
 def restore_wordpress(
@@ -210,7 +232,9 @@ def restore_wordpress(
     if manifest is None:
         raise WordpressError(error or "sin manifiesto en caché para restaurar")
 
-    package = package_path or download_package(report.installation.version, cache_dir)
+    package = package_path or download_package(
+        report.installation.version, cache_dir, locale=report.installation.locale
+    )
     contents = _package_files(package, set(wanted))
     restored: list[str] = []
     skipped: list[str] = []
@@ -232,7 +256,10 @@ def restore_wordpress(
             stat: Any = target.stat()
             original = target.read_bytes()
         else:
-            parent = target.parent.stat()
+            ancestor = target.parent
+            while not ancestor.exists() and ancestor != report.installation.root:
+                ancestor = ancestor.parent
+            parent = ancestor.stat()
             stat = SimpleNamespace(st_uid=parent.st_uid, st_gid=parent.st_gid, st_mode=0o100644)
             original = b""
         entry = vault.store(
@@ -246,6 +273,8 @@ def restore_wordpress(
             diff=unified_diff(original, data, relative),
             logical_path=relative,
         )
+        # El manifiesto puede incluir rutas cuyo directorio padre fue eliminado.
+        target.parent.mkdir(parents=True, exist_ok=True)
         atomic_write(
             target,
             data,

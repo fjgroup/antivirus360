@@ -69,13 +69,16 @@ _RULES: tuple[tuple[str, re.Pattern[str], Severity, bool], ...] = (
     ),
     (
         "A360-DB-SCRIPT-EVAL",
-        re.compile(r"<script\b[^>]*>\s*(?:eval|document\.write\s*\(\s*unescape)", re.IGNORECASE | re.DOTALL),
+        re.compile(
+            r"<script\b[^>]*>\s*(?:eval|document\.write\s*\(\s*unescape).*?</script\s*>",
+            re.IGNORECASE | re.DOTALL,
+        ),
         Severity.HIGH,
         True,
     ),
     (
         "A360-DB-FROMCHARCODE",
-        re.compile(r"String\.fromCharCode\s*\((?:\s*\d+\s*,){20,}", re.IGNORECASE),
+        re.compile(r"String\.fromCharCode\s*\((?:\s*\d+\s*,){20,}\s*\d+\s*\)", re.IGNORECASE),
         Severity.HIGH,
         True,
     ),
@@ -89,8 +92,8 @@ _RULES: tuple[tuple[str, re.Pattern[str], Severity, bool], ...] = (
     (
         "A360-DB-SPAM-LINK",
         re.compile(
-            r"<a\b[^>]+href=['\"]https?://[^'\"]*(?:viagra|cialis|casino|porn|payday|pharm)",
-            re.IGNORECASE,
+            r"<a\b[^>]+href=['\"]https?://[^'\"]*(?:viagra|cialis|casino|porn|payday|pharm)[^>]*>.*?</a\s*>",
+            re.IGNORECASE | re.DOTALL,
         ),
         Severity.MEDIUM,
         True,
@@ -107,7 +110,9 @@ def analyze_value(table: str, column: str, keys: dict[str, Any], value: str) -> 
         try:
             parsed = unserialize(value)
         except SerializationError:
-            return None
+            # No se puede re-serializar sin corromper la estructura: se escanea el
+            # string crudo para no perder la detección, pero nunca se propone reemplazo.
+            return _analyze_raw(table, column, keys, value, digest, allow_clean=False)
         state = _State()
 
         def transform(leaf: str) -> str:
@@ -130,10 +135,23 @@ def analyze_value(table: str, column: str, keys: dict[str, Any], value: str) -> 
             original_sha256=digest,
         )
 
+    return _analyze_raw(table, column, keys, value, digest, allow_clean=True)
+
+
+def _analyze_raw(
+    table: str,
+    column: str,
+    keys: dict[str, Any],
+    value: str,
+    digest: str,
+    *,
+    allow_clean: bool,
+) -> DbFinding | None:
     state = _State()
     cleaned = state.inspect(value)
     if not state.rule_ids:
         return None
+    cleanable = state.cleanable and allow_clean
     return DbFinding(
         table=table,
         column=column,
@@ -142,8 +160,8 @@ def analyze_value(table: str, column: str, keys: dict[str, Any], value: str) -> 
         severity=state.severity,
         paths=["$"],
         snippet=state.snippet,
-        cleanable=state.cleanable,
-        replacement=cleaned if state.cleanable else None,
+        cleanable=cleanable,
+        replacement=cleaned if cleanable else None,
         original_sha256=digest,
     )
 

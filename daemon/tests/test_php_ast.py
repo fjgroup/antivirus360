@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import base64
 import hashlib
+import json
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from antivirus360.scanner.php_ast import PhpAstWorker
+from antivirus360.scanner.php_ast import PhpAstWorker, _resolve_php_binary
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PHP_WORKER = REPO_ROOT / "php-ast-worker" / "bin" / "worker.php"
@@ -72,3 +75,71 @@ def test_parse_error_is_reported_not_raised() -> None:
 
     assert result["parse_error"]
     assert result["findings"] == []
+
+
+def test_review_findings_are_not_removal_candidates() -> None:
+    code = (
+        b"<?php\n"
+        b"move_uploaded_file($_FILES['f']['tmp_name'], '/tmp/x');\n"
+        b"eval(base64_decode($_POST['x']));\n"
+    )
+    with PhpAstWorker(PHP_WORKER) as worker:
+        result = worker.analyze(code, "mixed.php")
+
+    removal = result["removal"]
+    assert removal is not None
+    assert removal["confidence"] == "high"
+    for rng in removal["ranges"]:
+        assert "move_uploaded_file" not in rng["preview"]
+        assert "A360-AST-UPLOAD" not in rng["rule_ids"]
+
+
+def test_mixed_confidence_ranges_are_reported_conservatively() -> None:
+    code = b"<?php\neval(base64_decode($_POST['a']));\nassert($_GET['b']);\n"
+    with PhpAstWorker(PHP_WORKER) as worker:
+        result = worker.analyze(code, "mixed_confidence.php")
+
+    removal = result["removal"]
+    assert removal is not None
+    assert len(removal["ranges"]) == 1
+    assert removal["confidence"] == "medium"
+
+
+def test_huge_block_is_never_a_removal_candidate() -> None:
+    padding = "$x = '" + "a" * 6000 + "';\n"
+    code = (
+        "<?php\nclass Big {\n    public function run() {\n        "
+        + padding
+        + "        eval($x);\n    }\n}\n"
+    ).encode()
+    with PhpAstWorker(PHP_WORKER) as worker:
+        result = worker.analyze(code, "big.php")
+
+    removal = result["removal"]
+    assert removal is not None
+    for rng in removal["ranges"]:
+        assert "class Big" not in rng["preview"]
+        assert "function run" not in rng["preview"]
+
+
+def test_lint_falls_back_to_parser_when_exec_is_disabled() -> None:
+    request = {
+        "id": "1",
+        "cmd": "analyze",
+        "path": "disable_exec.php",
+        "content_b64": base64.b64encode(b"<?php eval($_POST['x']);").decode(),
+    }
+    proc = subprocess.run(
+        [_resolve_php_binary("php"), "-d", "disable_functions=exec", str(PHP_WORKER)],
+        input=json.dumps(request) + "\n",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+    payload = json.loads(proc.stdout.strip().splitlines()[-1])
+
+    assert payload["ok"], payload
+    removal = payload["data"]["removal"]
+    assert removal["lint_ok"] is True
+    assert "parser" in removal["lint_output"]

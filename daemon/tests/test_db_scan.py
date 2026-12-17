@@ -6,6 +6,7 @@ from typing import Any, Iterator
 import pytest
 
 from antivirus360.db import (
+    analyze_value,
     apply_findings,
     looks_serialized,
     restore_snapshot,
@@ -55,6 +56,59 @@ class FakeDatabase:
             if all(row[key] == item for key, item in keys.items()):
                 row[column] = value
                 self.updated.append((table, keys, column, value))
+
+
+def test_cleanable_rules_remove_the_whole_payload_not_just_the_opening() -> None:
+    value = '<p>antes</p><script>eval(atob("ZG9jdW1lbnQ="));</script><p>después</p>'
+
+    finding = analyze_value("wp_options", "option_value", {"id": 1}, value)
+
+    assert finding is not None
+    assert finding.cleanable
+    assert finding.replacement == "<p>antes</p><p>después</p>"
+
+
+def test_fromcharcode_is_removed_as_a_complete_call() -> None:
+    digits = ",".join("104" for _ in range(24))
+    value = f'hola String.fromCharCode({digits}) fin'
+
+    finding = analyze_value("wp_options", "option_value", {"id": 1}, value)
+
+    assert finding is not None
+    assert finding.cleanable
+    assert finding.replacement == "hola  fin"
+
+
+def test_spam_anchor_is_removed_completely() -> None:
+    value = 'texto <a href="https://pharm.example/viagra">comprar</a> texto'
+
+    finding = analyze_value("wp_options", "option_value", {"id": 1}, value)
+
+    assert finding is not None
+    assert finding.cleanable
+    assert finding.replacement == "texto  texto"
+
+
+def test_unparseable_serialized_value_is_reported_but_not_cleanable() -> None:
+    value = 'a:1:{i:0;s:999:"<script>eval(x);</script>";}'
+
+    finding = analyze_value("wp_options", "option_value", {"id": 1}, value)
+
+    assert finding is not None
+    assert "A360-DB-SCRIPT-EVAL" in finding.rule_ids
+    assert finding.cleanable is False
+    assert finding.replacement is None
+
+
+def test_serialized_reference_survives_cleaning() -> None:
+    payload = 'O:8:"stdClass":2:{s:1:"a";s:25:"<script>eval(x);</script>";s:1:"b";R:2;}'
+
+    finding = analyze_value("wp_options", "option_value", {"id": 1}, payload)
+
+    assert finding is not None
+    assert finding.replacement is not None
+    assert "R:2;" in finding.replacement
+    assert "<script>" not in finding.replacement
 
 
 def test_scan_and_apply_serialized_widget(tmp_path: Path) -> None:

@@ -8,7 +8,13 @@ from pathlib import Path
 
 import pytest
 
-from antivirus360.cms import WordpressError, detect_wordpress, restore_wordpress, verify_wordpress
+from antivirus360.cms import (
+    WordpressError,
+    detect_wordpress,
+    download_package,
+    restore_wordpress,
+    verify_wordpress,
+)
 from antivirus360.cli import main
 from antivirus360.vault import Vault
 
@@ -201,3 +207,73 @@ def test_cli_cms_offline_and_restore(tmp_path: Path, capsys) -> None:
     assert code == 1
     assert (root / "index.php").read_text(encoding="utf-8") == files["index.php"]
     assert len(Vault(vault).list()) == 1
+
+
+def test_verify_counts_non_php_root_files_as_present(tmp_path: Path) -> None:
+    root = tmp_path / "wp"
+    files = _make_wp(root)
+    files["readme.html"] = "<html>wp</html>"
+    files["license.txt"] = "GPL"
+    (root / "readme.html").write_text(files["readme.html"], encoding="utf-8")
+    (root / "license.txt").write_text(files["license.txt"], encoding="utf-8")
+    cache = tmp_path / "cache"
+    _write_manifest(cache, files)
+
+    report = verify_wordpress(root, cache_dir=cache, offline=True)
+
+    assert report.missing == []
+    assert report.issues == 0
+
+
+def test_restore_recreates_missing_parent_directories(tmp_path: Path) -> None:
+    root = tmp_path / "wp"
+    files = _make_wp(root)
+    cache = tmp_path / "cache"
+    _write_manifest(cache, files)
+    (root / "wp-admin" / "admin.php").unlink()
+    (root / "wp-admin").rmdir()
+    report = verify_wordpress(root, cache_dir=cache, offline=True)
+    assert [item.path for item in report.missing] == ["wp-admin/admin.php"]
+    package = _make_package(tmp_path / "wordpress-6.7.1.tar.gz", files)
+    vault = Vault(tmp_path / "vault")
+
+    result = restore_wordpress(
+        report,
+        report.missing,
+        cache_dir=cache,
+        vault=vault,
+        package_path=package,
+        site="site1",
+        dry_run=False,
+    )
+
+    assert result["restored"] == ["wp-admin/admin.php"]
+    assert (root / "wp-admin" / "admin.php").read_text(encoding="utf-8") == files["wp-admin/admin.php"]
+
+
+def test_download_package_tries_localized_then_falls_back(tmp_path: Path, monkeypatch) -> None:
+    seen: list[str] = []
+
+    class Response:
+        def read(self) -> bytes:
+            return b"tarball"
+
+        def __enter__(self) -> "Response":
+            return self
+
+        def __exit__(self, *args: object) -> bool:
+            return False
+
+    def fake_urlopen(request, timeout=0):
+        seen.append(request.full_url)
+        if "es.wordpress.org" in request.full_url:
+            raise OSError("404")
+        return Response()
+
+    monkeypatch.setattr("antivirus360.cms.wordpress.urllib.request.urlopen", fake_urlopen)
+
+    package = download_package("6.7.1", tmp_path, locale="es_ES")
+
+    assert seen[0].endswith("wordpress-6.7.1-es_ES.tar.gz")
+    assert seen[1].endswith("wordpress-6.7.1.tar.gz")
+    assert package.read_bytes() == b"tarball"

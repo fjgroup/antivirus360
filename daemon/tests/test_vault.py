@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from antivirus360.vault import Vault, VaultError, apply_ranges, apply_removal
+from antivirus360.vault import Vault, VaultError, apply_ranges, apply_removal, atomic_write
 
 
 def test_apply_ranges_removes_bytes() -> None:
@@ -130,3 +130,62 @@ def test_vault_permissions(tmp_path: Path) -> None:
 
     assert entry.directory.stat().st_mode & 0o777 == 0o700
     assert (entry.directory / "metadata.json").stat().st_mode & 0o777 == 0o600
+
+
+def test_quarantine_removes_file_and_restores_it(tmp_path: Path) -> None:
+    target = tmp_path / "shell.php"
+    original = b"<?php eval($_POST['x']);"
+    target.write_bytes(original)
+    vault = Vault(tmp_path / "vault")
+
+    entry = vault.quarantine(
+        path=target,
+        site="site1",
+        rule_ids=["A360-AST-EVAL"],
+        expected_sha256=hashlib.sha256(original).hexdigest(),
+    )
+
+    assert not target.exists()
+    assert entry.metadata["action"] == "quarantine"
+    assert entry.metadata["quarantined"] is True
+    assert entry.metadata["applied_at"]
+
+    vault.restore(entry.incident_id)
+    assert target.read_bytes() == original
+
+
+def test_quarantine_aborts_when_file_changed(tmp_path: Path) -> None:
+    target = tmp_path / "shell.php"
+    target.write_bytes(b"<?php eval(1);")
+    vault = Vault(tmp_path / "vault")
+
+    with pytest.raises(VaultError):
+        vault.quarantine(path=target, expected_sha256="0" * 64)
+
+    assert target.exists()
+    assert vault.list() == []
+
+
+def test_atomic_write_chown_before_chmod(tmp_path: Path, monkeypatch) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(os, "chown", lambda *args: calls.append("chown"), raising=False)
+    monkeypatch.setattr(os, "chmod", lambda *args: calls.append("chmod"))
+    target = tmp_path / "a.php"
+
+    atomic_write(target, b"x", mode=0o644, uid=1, gid=1)
+
+    assert calls == ["chown", "chmod"]
+
+
+def test_atomic_write_aborts_if_chown_fails(tmp_path: Path, monkeypatch) -> None:
+    def deny(*args: object) -> None:
+        raise PermissionError("no permitido")
+
+    monkeypatch.setattr(os, "chown", deny, raising=False)
+    target = tmp_path / "a.php"
+    target.write_bytes(b"original")
+
+    with pytest.raises(OSError):
+        atomic_write(target, b"nuevo", mode=0o600, uid=12345, gid=12345)
+
+    assert target.read_bytes() == b"original"

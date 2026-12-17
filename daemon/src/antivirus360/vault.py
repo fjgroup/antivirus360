@@ -209,6 +209,45 @@ class Vault:
         _write_metadata(entry.directory, metadata)
         return target
 
+    def quarantine(
+        self,
+        *,
+        path: str | Path,
+        site: str = "",
+        rule_ids: Iterable[str] = (),
+        logical_path: str = "",
+        expected_sha256: str | None = None,
+    ) -> VaultEntry:
+        """Snapshots the file in the vault and removes it from the site.
+
+        The copy stays restorable with :meth:`restore` (same path, owner and mode).
+        """
+        target = Path(path)
+        stat = target.stat()
+        original = target.read_bytes()
+        digest = hashlib.sha256(original).hexdigest()
+        if expected_sha256 and digest != expected_sha256:
+            raise VaultError(
+                "el archivo cambió desde el escaneo; se aborta para no poner en cuarentena contenido equivocado"
+            )
+        entry = self.store(
+            path=target,
+            original=original,
+            proposed=None,
+            stat=stat,
+            site=site,
+            action="quarantine",
+            rule_ids=rule_ids,
+            diff=f"archivo puesto en cuarentena y eliminado del sitio: {target}\n",
+            logical_path=logical_path,
+        )
+        target.unlink()
+        metadata = dict(entry.metadata)
+        metadata["applied_at"] = _now()
+        metadata["quarantined"] = True
+        _write_metadata(entry.directory, metadata)
+        return VaultEntry(entry.incident_id, entry.site, entry.directory, metadata)
+
     def prune(self, days: int = 30) -> int:
         if days < 0 or not self.root.is_dir():
             return 0
@@ -307,14 +346,18 @@ def atomic_write(
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        if mode is not None:
-            try:
-                os.chmod(tmp, mode)
-            except OSError:
-                pass
+        # chown before chmod: chown may clear mode bits, and a silent failure
+        # would leave the web file owned by root with a restrictive mode.
         if uid is not None and hasattr(os, "chown"):
             try:
                 os.chown(tmp, uid, gid if gid is not None else -1)
+            except OSError as exc:
+                raise OSError(
+                    f"no se pudo preservar el propietario {uid}:{gid if gid is not None else -1} de {target}: {exc}"
+                ) from exc
+        if mode is not None:
+            try:
+                os.chmod(tmp, mode)
             except OSError:
                 pass
         os.replace(tmp, target)

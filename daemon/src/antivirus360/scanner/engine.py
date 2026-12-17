@@ -314,7 +314,7 @@ def _recommended_action(
         ranges = removal.get("ranges")
         lint_ok = removal.get("lint_ok")
         confidence = str(removal.get("confidence", "low"))
-        if ranges and (lint_ok is True or lint_ok is None) and confidence in {"high", "medium"}:
+        if ranges and lint_ok is True and confidence in {"high", "medium"}:
             if Remediation.SURGICAL.rank > action.rank:
                 action = Remediation.SURGICAL
         if removal.get("would_empty") is True and confidence == "high":

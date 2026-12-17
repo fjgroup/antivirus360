@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 namespace Antivirus360\AstWorker;
 
+use PhpParser\Error;
 use PhpParser\Node\Stmt;
+use PhpParser\ParserFactory;
 
 /**
  * Turns removal candidates into byte ranges, applies them in memory and
- * validates the result with `php -l`. Nothing is written to the scanned file.
+ * validates the result with `php -l` (or the parser when exec() is disabled).
+ * Nothing is written to the scanned file.
  */
 final class RemovalPlanner
 {
@@ -27,6 +30,11 @@ final class RemovalPlanner
     {
         $ranges = [];
         foreach ($candidates as $candidate) {
+            // Solo se planifica el borrado de candidatos de confianza media o alta;
+            // los de baja confianza quedan como hallazgos para revisión manual.
+            if (!in_array($candidate['confidence'], ['medium', 'high'], true)) {
+                continue;
+            }
             $node = $candidate['node'];
             $start = $node->getStartFilePos();
             $end = $node->getEndFilePos();
@@ -54,7 +62,7 @@ final class RemovalPlanner
                 $merged[$last]['rule_ids'] = array_values(array_unique(
                     array_merge($merged[$last]['rule_ids'], $range['rule_ids'])
                 ));
-                $merged[$last]['confidence'] = $this->maxConfidence(
+                $merged[$last]['confidence'] = $this->minConfidence(
                     $merged[$last]['confidence'],
                     $range['confidence']
                 );
@@ -63,14 +71,14 @@ final class RemovalPlanner
             }
         }
 
-        $confidence = 'low';
+        $confidence = 'high';
         foreach ($merged as &$range) {
             $range['start_line'] = substr_count($this->code, "\n", 0, $range['start']) + 1;
             $range['end_line'] = substr_count($this->code, "\n", 0, $range['end']) + 1;
             $removed = substr($this->code, $range['start'], $range['end'] - $range['start'] + 1);
             $range['removed_bytes'] = strlen($removed);
             $range['preview'] = $this->preview($removed);
-            $confidence = $this->maxConfidence($confidence, $range['confidence']);
+            $confidence = $this->minConfidence($confidence, $range['confidence']);
         }
         unset($range);
 
@@ -129,7 +137,7 @@ final class RemovalPlanner
     private function lint(string $code): array
     {
         if (!function_exists('exec')) {
-            return ['ok' => null, 'output' => 'exec() está deshabilitado'];
+            return $this->lintWithParser($code);
         }
         $tmp = tempnam(sys_get_temp_dir(), 'a360lint');
         if ($tmp === false) {
@@ -151,6 +159,23 @@ final class RemovalPlanner
         }
     }
 
+    /**
+     * Fallback when exec() is disabled in php.ini: parse the proposed code with
+     * nikic/php-parser, which catches syntax errors without running anything.
+     *
+     * @return array{ok: bool|null, output: string}
+     */
+    private function lintWithParser(string $code): array
+    {
+        try {
+            $parser = (new ParserFactory())->createForHostVersion();
+            $parser->parse($code);
+            return ['ok' => true, 'output' => 'validado con el parser (exec() deshabilitado)'];
+        } catch (Error $e) {
+            return ['ok' => false, 'output' => $e->getMessage()];
+        }
+    }
+
     private function wouldEmpty(string $code): bool
     {
         $stripped = (string) preg_replace('/<\?php|<\?=|\?>/i', '', $code);
@@ -167,9 +192,9 @@ final class RemovalPlanner
         return substr(implode("\n", $lines), 0, 240);
     }
 
-    private function maxConfidence(string $a, string $b): string
+    private function minConfidence(string $a, string $b): string
     {
         $rank = ['low' => 0, 'medium' => 1, 'high' => 2];
-        return ($rank[$a] ?? 0) >= ($rank[$b] ?? 0) ? $a : $b;
+        return ($rank[$a] ?? 0) <= ($rank[$b] ?? 0) ? $a : $b;
     }
 }
