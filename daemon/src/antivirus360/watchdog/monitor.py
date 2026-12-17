@@ -85,6 +85,7 @@ class Monitor:
         last_refresh = self.clock()
         overflow_seen = False
         self.stats["mount_errors"] = list(getattr(event_source, "mark_errors", []))
+        self.stats["mount_degraded"] = list(getattr(event_source, "degraded", []))
         try:
             while True:
                 now = self.clock()
@@ -100,6 +101,9 @@ class Monitor:
                         pass
                     self.stats["mount_errors"] = list(
                         getattr(event_source, "mark_errors", [])
+                    )
+                    self.stats["mount_degraded"] = list(
+                        getattr(event_source, "degraded", [])
                     )
                     last_refresh = now
                 for path in self.process_ready(now):

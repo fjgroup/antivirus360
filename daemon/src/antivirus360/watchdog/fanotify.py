@@ -118,8 +118,19 @@ class FanotifySource:
         self.mask = mask
         self.mounts: list[str] = []
         self.mark_errors: list[str] = []
-        for target in self._targets():
+        self.degraded: list[str] = []
+        targets = self._targets()
+        for target in targets:
             self._mark(target)
+        if not self.mounts and self.mask & FAN_MOVED_TO:
+            # Kernels antiguos (o grupos sin FAN_REPORT_FID) rechazan
+            # FAN_MOVED_TO: se conserva FAN_CLOSE_WRITE en vez de perder el
+            # watchdog entero.
+            self.mask &= ~FAN_MOVED_TO
+            self.mark_errors.clear()
+            self.degraded.append("FAN_MOVED_TO no soportado; solo FAN_CLOSE_WRITE")
+            for target in targets:
+                self._mark(target)
         if not self.mounts:
             os.close(self.fd)
             detail = "; ".join(self.mark_errors[:6]) if self.mark_errors else "sin mounts"
