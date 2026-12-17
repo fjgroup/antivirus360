@@ -44,6 +44,7 @@ class Antivirus360_Module extends Module_Skeleton
         'waf_events' => PRIVILEGE_SITE | PRIVILEGE_ADMIN,
         'waf_rules' => PRIVILEGE_ADMIN,
         'waf_rule' => PRIVILEGE_ADMIN,
+        'fortify' => PRIVILEGE_SITE,
         'notify_settings' => PRIVILEGE_ADMIN,
         'notify_save' => PRIVILEGE_ADMIN,
         'notify_test' => PRIVILEGE_ADMIN,
@@ -367,6 +368,23 @@ class Antivirus360_Module extends Module_Skeleton
             $params['site'] = $site;
         }
         return $this->daemon('waf_events', $params);
+    }
+
+    /**
+     * Restringe la escritura del servidor web en el sitio (webapp:fortify).
+     */
+    public function fortify(): bool
+    {
+        if (!$this->site) {
+            return error('la fortificación requiere una cuenta de sitio');
+        }
+        $result = \cmd('webapp_fortify', $this->domain, '/var/www/html');
+        if (!$result) {
+            // El comando de ApisCP ya dejó el motivo en el buffer de mensajes.
+            return false;
+        }
+        info('Permisos del sitio fortificados: el servidor web ya no puede escribir en la app.');
+        return true;
     }
 
     /**

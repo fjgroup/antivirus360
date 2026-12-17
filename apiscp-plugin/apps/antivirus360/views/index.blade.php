@@ -225,11 +225,18 @@
                                         </button>
                                     </form>
                                     @if (!$isAdmin)
-                                        <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/whitelist" class="mb-0">
+                                        <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/whitelist" class="mb-1">
                                             <input type="hidden" name="_token" value="{{ $csrf }}">
                                             <input type="hidden" name="id" value="{{ (int) ($incident['id'] ?? 0) }}">
                                             <button type="submit" class="btn btn-sm btn-outline-secondary" title="Aprobar este archivo (ruta + contenido): no volver a alertar">
                                                 <i class="fa fa-check-circle"></i> Aprobar
+                                            </button>
+                                        </form>
+                                        <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/fortify"
+                                              onsubmit="return confirm('¿Restringir la escritura del servidor web en el sitio? Evita reinfecciones, pero bloquea instalaciones y actualizaciones hasta revertirlo.');">
+                                            <input type="hidden" name="_token" value="{{ $csrf }}">
+                                            <button type="submit" class="btn btn-sm btn-outline-success" title="Aplicar webapp:fortify al sitio">
+                                                <i class="fa fa-lock"></i> Fortificar
                                             </button>
                                         </form>
                                     @endif

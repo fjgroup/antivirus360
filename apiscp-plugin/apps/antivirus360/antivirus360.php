@@ -425,6 +425,21 @@ class Page extends Page_Container
     }
 
     /**
+     * Fortifica los permisos del sitio tras limpiar o restaurar un incidente.
+     */
+    public function fortify()
+    {
+        $result = \cmd('antivirus360_fortify');
+        if ($result === true) {
+            info('Permisos fortificados: el servidor web ya no puede escribir en la app.');
+        } elseif (is_array($result) && isset($result['error'])) {
+            error('No se pudo fortificar: %s', $result['error']);
+        }
+        // Si devolvió false, el módulo ya dejó el motivo en el buffer de mensajes.
+        return $this->finish();
+    }
+
+    /**
      * Reglas WAF del sitio y sus excepciones (solo administrador).
      *
      * @return array<string, mixed>
