@@ -2,9 +2,18 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Iterator
 
 from .discover import DbCredential
+
+# MariaDB/MySQL local: el usuario suele estar concedido a 'localhost', que en
+# TCP puede resolverse como ::1 y ser rechazado. El socket evita ese desajuste.
+LOCAL_SOCKETS = (
+    "/run/mysqld/mysqld.sock",
+    "/var/lib/mysql/mysql.sock",
+    "/tmp/mysql.sock",
+)
 
 try:  # optional dependency
     import pymysql
@@ -28,9 +37,16 @@ class PymysqlDatabase:
         if not PYMYSQL_AVAILABLE:
             raise RuntimeError("pymysql no está instalado (pip install pymysql)")
         self.credential = credential
+        target: dict[str, Any] = {"host": credential.host, "port": credential.port}
+        if credential.host in {"localhost", "127.0.0.1", "::1"}:
+            for candidate in LOCAL_SOCKETS:
+                if Path(candidate).exists():
+                    target = {"unix_socket": candidate}
+                    break
+            else:
+                target["host"] = "127.0.0.1"
         self.connection = pymysql.connect(
-            host=credential.host,
-            port=credential.port,
+            **target,
             user=credential.user,
             password=credential.password,
             database=credential.database,
