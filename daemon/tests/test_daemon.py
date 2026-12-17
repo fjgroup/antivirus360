@@ -614,6 +614,69 @@ def test_scan_with_clamav_batches_all_files(tmp_path: Path, monkeypatch) -> None
         daemon.state.close()
 
 
+def test_waf_rules_toggle_writes_secrule_remove(tmp_path: Path) -> None:
+    (tmp_path / "httpd" / "site1").mkdir(parents=True)
+    daemon = _daemon(tmp_path)
+    daemon.config.httpd_conf_dir = tmp_path / "httpd"
+    daemon.config.httpd_reload = False
+    try:
+        listed = daemon.dispatch({"cmd": "waf_rules", "site": "site1"}, peer_uid=0)
+        assert listed["ok"], listed
+        assert listed["data"]["disabled"] == []
+
+        disabled = daemon.dispatch(
+            {"cmd": "waf_rules", "site": "site1", "action": "disable", "rule_id": "900008"},
+            peer_uid=0,
+        )
+        assert disabled["ok"], disabled
+        rule_file = tmp_path / "httpd" / "site1" / "antivirus360-waf.conf"
+        assert "SecRuleRemoveById 900008" in rule_file.read_text(encoding="utf-8")
+
+        again = daemon.dispatch({"cmd": "waf_rules", "site": "site1"}, peer_uid=0)
+        assert again["data"]["disabled"] == ["900008"]
+
+        enabled = daemon.dispatch(
+            {"cmd": "waf_rules", "site": "site1", "action": "enable", "rule_id": "900008"},
+            peer_uid=0,
+        )
+        assert enabled["ok"], enabled
+        assert not rule_file.exists()
+
+        assert not daemon.dispatch(
+            {"cmd": "waf_rules", "site": "site1", "action": "disable", "rule_id": "123456"},
+            peer_uid=0,
+        )["ok"]
+        assert not daemon.dispatch({"cmd": "waf_rules", "site": "site1"}, peer_uid=1000)["ok"]
+    finally:
+        daemon.state.close()
+
+
+def test_waf_rules_rolls_back_when_httpd_test_fails(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "httpd" / "site1").mkdir(parents=True)
+
+    class Proc:
+        returncode = 1
+        stdout = ""
+        stderr = "Syntax error"
+
+    monkeypatch.setattr(
+        "antivirus360.daemon.server.subprocess.run", lambda *args, **kwargs: Proc()
+    )
+    daemon = _daemon(tmp_path)
+    daemon.config.httpd_conf_dir = tmp_path / "httpd"
+    daemon.config.httpd_reload = True
+    try:
+        response = daemon.dispatch(
+            {"cmd": "waf_rules", "site": "site1", "action": "disable", "rule_id": "900008"},
+            peer_uid=0,
+        )
+        assert not response["ok"]
+        assert daemon.state.list_waf_rules("site1") == []
+        assert not (tmp_path / "httpd" / "site1" / "antivirus360-waf.conf").exists()
+    finally:
+        daemon.state.close()
+
+
 def test_waf_events_ingests_modsec_log(tmp_path: Path) -> None:
     line = (
         "[Thu Dec 17 12:00:00.123456 2026] [security2:error] [pid 1:tid 2] "

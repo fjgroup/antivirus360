@@ -425,6 +425,36 @@ class Page extends Page_Container
     }
 
     /**
+     * Reglas WAF del sitio y sus excepciones (solo administrador).
+     *
+     * @return array<string, mixed>
+     */
+    public function getWafRules(): array
+    {
+        $result = \cmd('antivirus360_waf_rules');
+        return is_array($result) && !isset($result['error']) ? $result : [];
+    }
+
+    /**
+     * Activa/desactiva una regla WAF del sitio (solo administrador).
+     */
+    public function wafRule()
+    {
+        if (!$this->requireAdmin()) {
+            return $this->finish();
+        }
+        $rule = trim((string) ($_POST['rule'] ?? ''));
+        $disable = ((string) ($_POST['action'] ?? '')) === 'disable';
+        $result = \cmd('antivirus360_waf_rule', $rule, $disable);
+        if (is_array($result) && !isset($result['error'])) {
+            info('Regla %s %s para el sitio', $rule, $disable ? 'desactivada' : 'activada');
+        } elseif (is_array($result) && isset($result['error'])) {
+            error('No se pudo cambiar la regla: %s', $result['error']);
+        }
+        return $this->finish();
+    }
+
+    /**
      * Auditoría de host (solo administrador).
      */
     public function hostAudit()

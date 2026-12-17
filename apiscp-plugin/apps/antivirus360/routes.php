@@ -10,6 +10,7 @@ Route::post('cms-verify', 'Page@cmsVerify');
 Route::post('db-scan', 'Page@dbScan');
 Route::post('db-apply', 'Page@dbApply');
 Route::post('host-audit', 'Page@hostAudit');
+Route::post('waf-rule', 'Page@wafRule');
 Route::post('restore', 'Page@restore');
 Route::post('whitelist', 'Page@whitelist');
 Route::post('whitelist-remove', 'Page@whitelistRemove');

@@ -52,6 +52,22 @@ MAX_REQUEST = 1024 * 1024
 MAX_DIFF = 512 * 1024
 MAX_COMPARE_FILES_PER_SITE = 3000
 
+# Catálogo de reglas A360 que el panel puede desactivar por sitio ante falsos
+# positivos (SecRuleRemoveById). Solo se aceptan IDs de este rango.
+WAF_RULE_CATALOG = (
+    {"id": "900001", "label": "PHP en directorios de subida"},
+    {"id": "900002", "label": ".htaccess por HTTP"},
+    {"id": "900003", "label": "auto_prepend/append_file en entrada"},
+    {"id": "900004", "label": "XML-RPC system.multicall"},
+    {"id": "900006", "label": "Contador de wp-login"},
+    {"id": "900007", "label": "Fuerza bruta wp-login"},
+    {"id": "900008", "label": "Enumeración ?author"},
+    {"id": "900009", "label": "Código ejecutable en entrada"},
+    {"id": "900010", "label": "Enumeración REST de usuarios"},
+    {"id": "900011", "label": "Bloqueo por enumeración"},
+)
+WAF_RULE_IDS = frozenset(item["id"] for item in WAF_RULE_CATALOG)
+
 # Comandos con I/O potencialmente lento (disco, BD, SMTP, Vault): se ejecutan
 # en un hilo para no congelar el event loop que atiende al resto de clientes.
 # Se serializan entre sí para conservar la semántica anterior.
@@ -78,6 +94,7 @@ BLOCKING_COMMANDS = frozenset(
         "db_apply",
         "host_audit",
         "waf_events",
+        "waf_rules",
     }
 )
 COMPARE_CORPUS = Path("/var/lib/antivirus360/corpus")
@@ -112,6 +129,10 @@ class DaemonConfig:
     # Telemetría WAF: logs de ModSecurity/Snuffleupagus y baneo automático opt-in.
     waf_logs: tuple[Path, ...] = DEFAULT_LOGS
     waf_auto_ban: bool = False
+    # Directorio de configuración de Apache por sitio donde se escriben los
+    # SecRuleRemoveById (ApisCP incluye /etc/httpd/conf/siteN dentro del vhost).
+    httpd_conf_dir: Path = Path("/etc/httpd/conf")
+    httpd_reload: bool = True
 
 
 class Daemon:
@@ -512,6 +533,33 @@ class Daemon:
                     "ingest": summary,
                 },
             }
+        if command == "waf_rules":
+            if peer_uid != 0 and not self._is_panel(peer_uid):
+                return {"ok": False, "error": "no autorizado"}
+            site = request.get("site")
+            if not isinstance(site, str) or not _valid_site_name(site):
+                return {"ok": False, "error": "site requerido"}
+            if not self._authorized_for_site(site, peer_uid):
+                return {"ok": False, "error": "no autorizado"}
+            action = str(request.get("action", "list"))
+            if action == "list":
+                return {
+                    "ok": True,
+                    "data": {
+                        "site": site,
+                        "rules": [dict(item) for item in WAF_RULE_CATALOG],
+                        "disabled": self.state.list_waf_rules(site),
+                        "file": str(
+                            Path(self.config.httpd_conf_dir) / site / "antivirus360-waf.conf"
+                        ),
+                    },
+                }
+            rule_id = str(request.get("rule_id", ""))
+            if rule_id not in WAF_RULE_IDS:
+                return {"ok": False, "error": "regla desconocida"}
+            if action not in {"disable", "enable"}:
+                return {"ok": False, "error": "acción inválida"}
+            return self._set_waf_rule(site, rule_id, action == "disable")
         if command == "host_audit":
             if peer_uid != 0 and not self._is_panel(peer_uid):
                 return {"ok": False, "error": "no autorizado"}
@@ -666,6 +714,52 @@ class Daemon:
                 finally:
                     if site:
                         self._release_scan(site)
+
+    def _set_waf_rule(self, site: str, rule_id: str, disabled: bool) -> dict[str, Any]:
+        """Activa/desactiva una regla A360 para un sitio y recarga Apache."""
+        site_dir = Path(self.config.httpd_conf_dir) / site
+        if not site_dir.is_dir():
+            return {"ok": False, "error": f"no existe la configuración de Apache para {site}"}
+        path = site_dir / "antivirus360-waf.conf"
+        previous = path.read_bytes() if path.is_file() else None
+        self.state.set_waf_rule(site, rule_id, disabled)
+        disabled_ids = self.state.list_waf_rules(site)
+        try:
+            if disabled_ids:
+                path.write_text(
+                    "# Generado por Antivirus360 (panel): no editar a mano.\n"
+                    "# Excepciones ModSecurity para este sitio.\n"
+                    "SecRuleRemoveById " + " ".join(disabled_ids) + "\n",
+                    encoding="utf-8",
+                )
+                os.chmod(path, 0o644)
+            elif path.exists():
+                path.unlink()
+            if self.config.httpd_reload:
+                self._reload_httpd()
+        except Exception as exc:
+            # Revertir estado y archivo: o se aplica todo, o nada.
+            self.state.set_waf_rule(site, rule_id, not disabled)
+            try:
+                if previous is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.write_bytes(previous)
+            except OSError:
+                pass
+            return {"ok": False, "error": f"no se pudo aplicar (sin cambios): {exc}"}
+        return {"ok": True, "data": {"site": site, "disabled": disabled_ids, "file": str(path)}}
+
+    def _reload_httpd(self) -> None:
+        test = subprocess.run(["httpd", "-t"], capture_output=True, text=True, timeout=30)
+        if test.returncode != 0:
+            detail = (test.stderr or test.stdout or "").strip().splitlines()
+            raise RuntimeError("httpd -t falló: " + (detail[-1] if detail else "sin detalle"))
+        reload_proc = subprocess.run(
+            ["systemctl", "reload", "httpd"], capture_output=True, text=True, timeout=30
+        )
+        if reload_proc.returncode != 0:
+            raise RuntimeError("no se pudo recargar httpd")
 
     def _site_docroot(self, site: str) -> Path | None:
         for name, webroot in self._site_webroots():
@@ -1226,6 +1320,10 @@ def _rss_kb() -> int | None:
     except OSError:
         return None
     return None
+
+
+def _valid_site_name(site: str) -> bool:
+    return site.startswith("site") and site[4:].isdigit() and len(site) > 4
 
 
 def _peer_uid(writer: asyncio.StreamWriter) -> int:

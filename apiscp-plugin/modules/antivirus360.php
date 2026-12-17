@@ -42,6 +42,8 @@ class Antivirus360_Module extends Module_Skeleton
         'daemon_status' => PRIVILEGE_ADMIN,
         'host_audit' => PRIVILEGE_ADMIN,
         'waf_events' => PRIVILEGE_SITE | PRIVILEGE_ADMIN,
+        'waf_rules' => PRIVILEGE_ADMIN,
+        'waf_rule' => PRIVILEGE_ADMIN,
         'notify_settings' => PRIVILEGE_ADMIN,
         'notify_save' => PRIVILEGE_ADMIN,
         'notify_test' => PRIVILEGE_ADMIN,
@@ -365,6 +367,34 @@ class Antivirus360_Module extends Module_Skeleton
             $params['site'] = $site;
         }
         return $this->daemon('waf_events', $params);
+    }
+
+    /**
+     * Reglas WAF del sitio y cuáles están desactivadas por falso positivo.
+     */
+    public function waf_rules(): array|false
+    {
+        $site = $this->siteId();
+        if ($site === '') {
+            return error('requiere una cuenta de sitio');
+        }
+        return $this->daemon('waf_rules', ['site' => $site]);
+    }
+
+    /**
+     * Activa o desactiva una regla WAF para el sitio (SecRuleRemoveById).
+     */
+    public function waf_rule(string $rule, bool $disable): array|false
+    {
+        $site = $this->siteId();
+        if ($site === '') {
+            return error('requiere una cuenta de sitio');
+        }
+        return $this->daemon('waf_rules', [
+            'site' => $site,
+            'action' => $disable ? 'disable' : 'enable',
+            'rule_id' => $rule,
+        ]);
     }
 
     /**

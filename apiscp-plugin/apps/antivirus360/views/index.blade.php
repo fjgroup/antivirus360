@@ -620,6 +620,52 @@
 </div>
 
 @if ($isAdmin)
+    @php $wafRules = $Page->getWafRules(); @endphp
+    @if (!empty($wafRules['rules']))
+        <div class="card mt-3">
+            <div class="card-header">
+                <i class="fa fa-sliders"></i> Reglas WAF por sitio
+                @if (!empty($wafRules['site']))
+                    <span class="badge badge-secondary">{{ $wafRules['site'] }}</span>
+                @endif
+            </div>
+            <div class="card-body">
+                @if (empty($wafRules['site']))
+                    <p class="small mb-0">Selecciona un sitio para gestionar sus excepciones WAF.</p>
+                @else
+                    <table class="table table-sm mb-0">
+                        <tbody>
+                            @foreach ($wafRules['rules'] as $rule)
+                                @php $off = in_array($rule['id'], $wafRules['disabled'] ?? [], true); @endphp
+                                <tr class="small">
+                                    <td><code>{{ $rule['id'] }}</code></td>
+                                    <td>{{ $rule['label'] }}</td>
+                                    <td class="text-right">
+                                        <form method="POST"
+                                              action="{{ \Template_Engine::app('antivirus360') }}/waf-rule"
+                                              class="d-inline">
+                                            <input type="hidden" name="_token" value="{{ $csrf }}">
+                                            <input type="hidden" name="rule" value="{{ $rule['id'] }}">
+                                            <input type="hidden" name="action"
+                                                   value="{{ $off ? 'enable' : 'disable' }}">
+                                            <button type="submit"
+                                                    class="btn btn-sm {{ $off ? 'btn-outline-success' : 'btn-outline-secondary' }}">
+                                                {{ $off ? 'Activar' : 'Desactivar' }}
+                                            </button>
+                                        </form>
+                                    </td>
+                                </tr>
+                            @endforeach
+                        </tbody>
+                    </table>
+                    <p class="small text-muted mt-2 mb-0">
+                        Archivo: <code>{{ $wafRules['file'] ?? '' }}</code>
+                    </p>
+                @endif
+            </div>
+        </div>
+    @endif
+
     @php $hostAudit = \Session::get('a360_hostaudit'); @endphp
     <div class="card mt-3">
         <div class="card-header">

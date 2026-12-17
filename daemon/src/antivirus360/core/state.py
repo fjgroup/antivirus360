@@ -83,6 +83,12 @@ CREATE TABLE IF NOT EXISTS waf_events (
 );
 CREATE INDEX IF NOT EXISTS idx_waf_events_site ON waf_events(site, created_at);
 CREATE INDEX IF NOT EXISTS idx_waf_events_created ON waf_events(created_at);
+CREATE TABLE IF NOT EXISTS waf_settings (
+    site TEXT NOT NULL,
+    rule_id TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    PRIMARY KEY (site, rule_id)
+);
 """
 
 
@@ -364,6 +370,26 @@ class StateStore:
         with self._lock:
             row = self._connection.execute(query, params).fetchone()
         return int(row[0]) if row else 0
+
+    def set_waf_rule(self, site: str, rule_id: str, disabled: bool) -> None:
+        with self._lock:
+            if disabled:
+                self._connection.execute(
+                    "INSERT OR IGNORE INTO waf_settings (site, rule_id, created_at) VALUES (?, ?, ?)",
+                    (site, rule_id, time.time()),
+                )
+            else:
+                self._connection.execute(
+                    "DELETE FROM waf_settings WHERE site = ? AND rule_id = ?", (site, rule_id)
+                )
+            self._connection.commit()
+
+    def list_waf_rules(self, site: str) -> list[str]:
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT rule_id FROM waf_settings WHERE site = ? ORDER BY rule_id", (site,)
+            ).fetchall()
+        return [str(row[0]) for row in rows]
 
     def prune_waf_events(self, days: int) -> int:
         if days <= 0:
