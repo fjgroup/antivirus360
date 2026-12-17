@@ -49,8 +49,9 @@ Uso: a360 <comando> [opciones]
   rules-check --sample R valida una regla YARA (detecta muestra, no toca limpios)
   clean <ruta> [--apply] planifica/aplica la limpieza quirúrgica (Vault)
   vault [--site siteN]   lista las copias del Vault
-  restore <incidente>    restaura un archivo desde el Vault
+  restore <incidente>    restaura un archivo o fila de BD desde el Vault
   watch <ruta>           vigilancia en tiempo real (fanotify)
+  webshield [opciones]   proxy inverso opcional con desafío JS (WebShield Nivel B)
   db <ruta>              escanea bases de datos de sitios
   cms <ruta>             verifica integridad de WordPress
   capabilities           motores disponibles (YARA, PHP AST...)
@@ -74,6 +75,7 @@ case "$cmd" in
   vault)        py vault "$@" ;;
   restore)      py restore "$@" ;;
   watch)        mapfile -t args < <(with_worker "$@"); py watch "${args[@]}" ;;
+  webshield)    py webshield "$@" ;;
   db)           py db "$@" ;;
   cms)          py cms "$@" ;;
   capabilities) mapfile -t args < <(with_worker "$@"); py capabilities "${args[@]}" ;;
