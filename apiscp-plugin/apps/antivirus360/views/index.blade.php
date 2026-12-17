@@ -484,6 +484,29 @@
                         <span class="text-danger">{{ $report['error'] }}</span>
                     @endif
                 </div>
+                @if (isset($cmsResult['addons']))
+                    @php $addons = $cmsResult['addons']; @endphp
+                    <div class="small mb-2">
+                        Plugins: {{ count($addons['plugins'] ?? []) }}
+                        · Temas: {{ count($addons['themes'] ?? []) }}
+                        · problemas: {{ $addons['issues'] ?? 0 }}
+                        @foreach (array_merge($addons['plugins'] ?? [], $addons['themes'] ?? []) as $addon)
+                            @if (!empty($addon['issues']) || !empty($addon['error']))
+                                <div class="ml-3">
+                                    <strong>{{ $addon['kind'] ?? '' }} {{ $addon['slug'] ?? '' }}</strong>
+                                    {{ $addon['version'] ?? '' }}
+                                    @if (!empty($addon['error']))
+                                        <span class="text-danger">{{ $addon['error'] }}</span>
+                                    @else
+                                        · modificados: {{ count($addon['modified'] ?? []) }}
+                                        · faltantes: {{ count($addon['missing'] ?? []) }}
+                                        · extraños: {{ count($addon['extra'] ?? []) }}
+                                    @endif
+                                </div>
+                            @endif
+                        @endforeach
+                    </div>
+                @endif
             @else
                 <div class="small mb-2">
                     {{ ucfirst($cmsResult['cms'] ?? 'CMS') }} detectado.

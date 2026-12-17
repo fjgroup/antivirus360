@@ -109,7 +109,7 @@ class Antivirus360_Module extends Module_Skeleton
         if (!$this->site) {
             return error('la verificación requiere una cuenta de sitio');
         }
-        return $this->daemon('cms_verify', ['site' => $this->siteId()]);
+        return $this->daemon('cms_verify', ['site' => $this->siteId(), 'addons' => true]);
     }
 
     /**

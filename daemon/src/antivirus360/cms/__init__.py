@@ -8,6 +8,7 @@ from .manifest import (
     verify_tree,
 )
 from .moodle import MoodleInstallation, detect_moodle, verify_moodle
+from .wp_addons import AddonsReport, AddonStatus, verify_addons
 from .wordpress import (
     WordpressError,
     WpFileStatus,
@@ -20,6 +21,8 @@ from .wordpress import (
 )
 
 __all__ = [
+    "AddonStatus",
+    "AddonsReport",
     "JoomlaInstallation",
     "LaravelInstallation",
     "LaravelReport",
@@ -38,6 +41,7 @@ __all__ = [
     "load_manifest",
     "restore_wordpress",
     "save_manifest",
+    "verify_addons",
     "verify_joomla",
     "verify_laravel",
     "verify_moodle",

@@ -25,6 +25,7 @@ from ..cms import (
     detect_laravel,
     detect_moodle,
     detect_wordpress,
+    verify_addons,
     verify_wordpress,
 )
 from ..compare import _clamav_scan_many as clamav_scan_many
@@ -393,14 +394,14 @@ class Daemon:
                     cache = self.vault.root.parent / "cache"
                     cache.mkdir(parents=True, exist_ok=True)
                     report = verify_wordpress(root, cache_dir=cache)
-                    return {
-                        "ok": True,
-                        "data": {
-                            "cms": "wordpress",
-                            "root": str(root),
-                            "report": report.to_dict(),
-                        },
+                    data: dict[str, Any] = {
+                        "cms": "wordpress",
+                        "root": str(root),
+                        "report": report.to_dict(),
                     }
+                    if request.get("addons", True):
+                        data["addons"] = verify_addons(root, cache).to_dict()
+                    return {"ok": True, "data": data}
                 for name, detector in (
                     ("joomla", detect_joomla),
                     ("moodle", detect_moodle),
