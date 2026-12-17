@@ -61,6 +61,10 @@ def mount_points_under(root: str | Path, mountinfo: str) -> list[PurePosixPath]:
         if fstype in PSEUDO_FILESYSTEMS:
             continue
         if mountpoint == root_posix or root_posix in mountpoint.parents:
+            # Los .socket internos de cada sitio (systemd, proc, cgroup) no
+            # contienen código web y solo añaden marcas y ruido.
+            if ".socket" in mountpoint.parts:
+                continue
             found.add(mountpoint)
         elif mountpoint == PurePosixPath("/") or mountpoint in root_posix.parents:
             if containing is None or len(mountpoint.parts) > len(containing.parts):
@@ -113,16 +117,25 @@ class FanotifySource:
         self.paths = [Path(path) for path in paths]
         self.mask = mask
         self.mounts: list[str] = []
+        self.mark_errors: list[str] = []
         for target in self._targets():
-            result = self._libc.fanotify_mark(
-                self.fd, FAN_MARK_ADD | FAN_MARK_MOUNT, mask, AT_FDCWD, str(target).encode()
-            )
-            if result != 0:
-                code = ctypes.get_errno()
-                os.close(self.fd)
-                raise OSError(code, f"fanotify_mark({target}): {os.strerror(code)}")
-            self.mounts.append(str(target))
+            self._mark(target)
+        if not self.mounts:
+            os.close(self.fd)
+            detail = self.mark_errors[0] if self.mark_errors else "sin mounts"
+            raise OSError(errno.EINVAL, f"fanotify: no se pudo marcar ningún mount ({detail})")
         self.overflow = False
+
+    def _mark(self, target: Path) -> bool:
+        result = self._libc.fanotify_mark(
+            self.fd, FAN_MARK_ADD | FAN_MARK_MOUNT, self.mask, AT_FDCWD, str(target).encode()
+        )
+        if result != 0:
+            code = ctypes.get_errno()
+            self.mark_errors.append(f"{target}: {os.strerror(code)}")
+            return False
+        self.mounts.append(str(target))
+        return True
 
     def _targets(self) -> list[Path]:
         try:
@@ -143,17 +156,8 @@ class FanotifySource:
         for target in self._targets():
             if str(target) in self.mounts:
                 continue
-            result = self._libc.fanotify_mark(
-                self.fd,
-                FAN_MARK_ADD | FAN_MARK_MOUNT,
-                self.mask,
-                AT_FDCWD,
-                str(target).encode(),
-            )
-            if result != 0:
-                continue
-            self.mounts.append(str(target))
-            added.append(str(target))
+            if self._mark(target):
+                added.append(str(target))
         return added
 
     def read(self, timeout: float) -> list[str]:

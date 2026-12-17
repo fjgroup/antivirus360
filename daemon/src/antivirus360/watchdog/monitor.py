@@ -84,6 +84,7 @@ class Monitor:
         deadline = None if duration is None else self.clock() + duration
         last_refresh = self.clock()
         overflow_seen = False
+        self.stats["mount_errors"] = list(getattr(event_source, "mark_errors", []))
         try:
             while True:
                 now = self.clock()
@@ -97,6 +98,9 @@ class Monitor:
                         refresh()
                     except OSError:
                         pass
+                    self.stats["mount_errors"] = list(
+                        getattr(event_source, "mark_errors", [])
+                    )
                     last_refresh = now
                 for path in self.process_ready(now):
                     self.callback(path)
