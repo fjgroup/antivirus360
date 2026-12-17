@@ -23,6 +23,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 COOKIE_NAME = "a360_shield"
@@ -94,6 +95,10 @@ class ShieldConfig:
     trust_proxy: bool = False
     # Solo se confían las cabeceras reenviadas si el par TCP está en estas redes.
     trusted_proxies: tuple[str, ...] = ("127.0.0.1", "::1")
+    # Listas de reputación (FireHOL, export de CrowdSec...): IPs/CIDR, una por
+    # línea. Si una IP aparece, se fuerza el desafío PoW.
+    reputation_files: tuple[str, ...] = ()
+    reputation_block: bool = False
     protected_paths: tuple[str, ...] = field(default_factory=lambda: DEFAULT_PROTECTED_PATHS)
     backend_timeout: float = 30.0
     client_timeout: float = 30.0
@@ -376,6 +381,62 @@ def _html_escape(value: str) -> str:
     )
 
 
+class ReputationList:
+    """Listas IP/CIDR recargadas cuando cambian sus archivos."""
+
+    def __init__(self, paths: tuple[str, ...] | list[str] = ()) -> None:
+        self.paths = [Path(path) for path in paths]
+        self._networks: list[ipaddress._BaseNetwork] = []
+        self._stamp: tuple[tuple[str, float, int], ...] = ()
+        self._lock = threading.Lock()
+
+    def _files_stamp(self) -> tuple[tuple[str, float, int], ...]:
+        stamp: list[tuple[str, float, int]] = []
+        for path in self.paths:
+            try:
+                info = path.stat()
+                stamp.append((str(path), info.st_mtime, info.st_size))
+            except OSError:
+                stamp.append((str(path), 0.0, 0))
+        return tuple(stamp)
+
+    def _reload(self) -> None:
+        networks: list[ipaddress._BaseNetwork] = []
+        for path in self.paths:
+            try:
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            for line in lines:
+                entry = line.split("#", 1)[0].strip()
+                if not entry:
+                    continue
+                try:
+                    networks.append(ipaddress.ip_network(entry, strict=False))
+                except ValueError:
+                    continue
+        self._networks = networks
+
+    def matches(self, ip: str) -> bool:
+        with self._lock:
+            stamp = self._files_stamp()
+            if stamp != self._stamp:
+                self._reload()
+                self._stamp = stamp
+            try:
+                address = ipaddress.ip_address(ip)
+            except ValueError:
+                return False
+            return any(address in network for network in self._networks)
+
+    def __len__(self) -> int:
+        with self._lock:
+            if self._files_stamp() != self._stamp:
+                self._reload()
+                self._stamp = self._files_stamp()
+            return len(self._networks)
+
+
 class BoundedThreadingHTTPServer(ThreadingHTTPServer):
     """ThreadingHTTPServer con un tope de conexiones concurrentes."""
 
@@ -416,6 +477,7 @@ class ShieldProxy:
         config.validate()
         self.config = config
         self.limiter = RateLimiter(config.rate_limit, config.rate_window)
+        self.reputation = ReputationList(config.reputation_files)
         handler = self._make_handler()
         self.server = BoundedThreadingHTTPServer(
             (config.listen_host, config.listen_port), handler, config.max_connections
@@ -580,13 +642,25 @@ class ShieldProxy:
                     return
                 cookies = self._cookies()
                 cookie_ok = cookie_is_valid(config.secret, cookies.get(COOKIE_NAME, ""), ip=ip)
+                reputation = shield.reputation.matches(ip)
+                if reputation and config.reputation_block:
+                    self._respond(
+                        403,
+                        b"WebShield: IP bloqueada por reputacion.",
+                        [
+                            ("Content-Type", "text/plain; charset=utf-8"),
+                            ("Cache-Control", "no-store"),
+                        ],
+                    )
+                    return
                 allowed = shield.limiter.allow(ip)
-                # La cookie PoW válida no exime del límite de tasa.
-                if cookie_ok and allowed:
+                # La cookie PoW válida no exime del límite de tasa; una IP en
+                # lista de reputación siempre pasa por el desafío.
+                if cookie_ok and allowed and not reputation:
                     self._proxy(target, body)
                     return
                 suspicious = is_suspicious_path(target, config.protected_paths)
-                if allowed and not suspicious:
+                if allowed and not suspicious and not reputation:
                     self._proxy(target, body)
                     return
                 challenge = create_challenge(config.secret)
@@ -681,34 +755,65 @@ class ShieldProxy:
                 try:
                     connection.request(self.command, target, body=body or None, headers=headers)
                     response = connection.getresponse()
-                    payload = response.read(config.max_response_bytes + 1)
-                    if len(payload) > config.max_response_bytes:
-                        self._respond(
-                            502,
-                            b"WebShield: respuesta del origen demasiado grande.",
-                            [("Content-Type", "text/plain; charset=utf-8"), ("Cache-Control", "no-store")],
-                        )
-                        return
-                    response_headers = response.getheaders()
+                    self._relay(response)
                 except (OSError, http.client.HTTPException):
-                    connection.close()
                     self._respond(
                         502,
                         b"WebShield: el servidor de origen no respondio.",
                         [("Content-Type", "text/plain; charset=utf-8"), ("Cache-Control", "no-store")],
                     )
-                    return
                 finally:
                     connection.close()
+
+            def _relay(self, response: http.client.HTTPResponse) -> None:
+                """Reenvía la respuesta por trozos, sin cargarla entera en RAM."""
+                config = shield.config
+                length_header = response.getheader("Content-Length") or ""
+                expected = int(length_header) if length_header.isdigit() else None
+                if expected is not None and expected > config.max_response_bytes:
+                    self._respond(
+                        502,
+                        b"WebShield: respuesta del origen demasiado grande.",
+                        [("Content-Type", "text/plain; charset=utf-8"), ("Cache-Control", "no-store")],
+                    )
+                    return
                 self.send_response(response.status, response.reason)
-                for name, value in response_headers:
-                    if name.lower() in HOP_BY_HOP or name.lower() == "content-length":
+                for name, value in response.getheaders():
+                    lower = name.lower()
+                    if lower in HOP_BY_HOP or lower in {"content-length", "transfer-encoding"}:
                         continue
                     self.send_header(name, value)
-                self.send_header("Content-Length", str(len(payload)))
+                if self.command == "HEAD":
+                    if expected is not None:
+                        self.send_header("Content-Length", str(expected))
+                    self.end_headers()
+                    return
+                chunked = expected is None
+                if chunked:
+                    self.send_header("Transfer-Encoding", "chunked")
+                else:
+                    self.send_header("Content-Length", str(expected))
                 self.end_headers()
-                if self.command != "HEAD":
-                    self.wfile.write(payload)
+                sent = 0
+                while True:
+                    chunk = response.read(64 * 1024)
+                    if not chunk:
+                        break
+                    sent += len(chunk)
+                    if sent > config.max_response_bytes:
+                        # Ya se enviaron cabeceras: se corta la conexión para no
+                        # mentir sobre el tamaño.
+                        self.close_connection = True
+                        break
+                    if chunked:
+                        self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii"))
+                        self.wfile.write(chunk)
+                        self.wfile.write(b"\r\n")
+                    else:
+                        self.wfile.write(chunk)
+                if chunked and not self.close_connection:
+                    self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
 
         return Handler
 

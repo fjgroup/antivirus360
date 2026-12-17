@@ -282,6 +282,17 @@ def build_parser() -> argparse.ArgumentParser:
         default=50 * 1024 * 1024,
         help="tamaño máximo de respuesta del backend",
     )
+    shield.add_argument(
+        "--reputation-file",
+        action="append",
+        metavar="RUTA",
+        help="lista IP/CIDR de reputación (FireHOL, CrowdSec...; repetible)",
+    )
+    shield.add_argument(
+        "--reputation-block",
+        action="store_true",
+        help="bloquea (403) las IPs reputadas en vez de exigirles el desafío",
+    )
 
     hostaudit = sub.add_parser(
         "hostaudit",
@@ -1136,6 +1147,8 @@ def _run_webshield(args: argparse.Namespace) -> int:
             max_connections=args.max_connections,
             client_timeout=args.client_timeout,
             max_response_bytes=args.max_response_bytes,
+            reputation_files=tuple(args.reputation_file or ()),
+            reputation_block=args.reputation_block,
         )
         run_proxy(config)
     except (ShieldError, OSError, ValueError) as exc:

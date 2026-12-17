@@ -9,6 +9,7 @@ from urllib.parse import urlencode
 import pytest
 
 from antivirus360.webshield import (
+    ReputationList,
     ShieldConfig,
     ShieldError,
     ShieldProxy,
@@ -346,6 +347,126 @@ def test_proxy_rate_limits_valid_cookie() -> None:
         status, response_headers, _body = _request(port, "GET", "/", headers=headers)
         assert status == 200
         assert response_headers.get("X-A360-Shield") == "challenge"
+    finally:
+        proxy.stop()
+        backend.shutdown()
+        backend.server_close()
+
+
+class _LargeHandler(BaseHTTPRequestHandler):
+    def log_message(self, fmt: str, *args: object) -> None:  # noqa: A003
+        return
+
+    def do_GET(self) -> None:  # noqa: N802
+        payload = b"x" * 4096
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        try:
+            self.wfile.write(payload)
+        except OSError:
+            pass
+
+
+class _NoLengthHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.0"
+
+    def log_message(self, fmt: str, *args: object) -> None:  # noqa: A003
+        return
+
+    def do_GET(self) -> None:  # noqa: N802
+        self.send_response(200)
+        self.end_headers()
+        for _ in range(10):
+            self.wfile.write(b"y" * 8192)
+
+
+def _start_backend(handler):
+    backend = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=backend.serve_forever, daemon=True).start()
+    return backend
+
+
+def _start_proxy(backend, **kwargs) -> ShieldProxy:
+    config = ShieldConfig(
+        secret=SECRET,
+        listen_host="127.0.0.1",
+        listen_port=0,
+        backend_host="127.0.0.1",
+        backend_port=backend.server_address[1],
+        difficulty=1,
+        rate_limit=100,
+        **kwargs,
+    )
+    proxy = ShieldProxy(config)
+    proxy.start()
+    return proxy
+
+
+def test_reputation_list_reloads(tmp_path) -> None:
+    path = tmp_path / "reputation.txt"
+    path.write_text("# comentario\n203.0.113.0/24\n", encoding="utf-8")
+    reputation = ReputationList((str(path),))
+
+    assert reputation.matches("203.0.113.5")
+    assert not reputation.matches("8.8.8.8")
+
+    path.write_text("8.8.8.0/24\n", encoding="utf-8")
+    assert not reputation.matches("203.0.113.5")
+    assert reputation.matches("8.8.8.8")
+
+
+def test_proxy_blocks_reputed_ip(tmp_path) -> None:
+    reputation = tmp_path / "reputation.txt"
+    reputation.write_text("127.0.0.1\n", encoding="utf-8")
+    backend = _start_backend(_BackendHandler)
+    proxy = _start_proxy(
+        backend, reputation_files=(str(reputation),), reputation_block=True
+    )
+    try:
+        status, _headers, body = _request(proxy.address[1], "GET", "/index.php")
+        assert status == 403
+        assert b"reputacion" in body
+    finally:
+        proxy.stop()
+        backend.shutdown()
+        backend.server_close()
+
+
+def test_proxy_challenges_reputed_ip(tmp_path) -> None:
+    reputation = tmp_path / "reputation.txt"
+    reputation.write_text("127.0.0.1\n", encoding="utf-8")
+    backend = _start_backend(_BackendHandler)
+    proxy = _start_proxy(backend, reputation_files=(str(reputation),))
+    try:
+        status, headers, _body = _request(proxy.address[1], "GET", "/index.php")
+        assert status == 200
+        assert headers.get("X-A360-Shield") == "challenge"
+    finally:
+        proxy.stop()
+        backend.shutdown()
+        backend.server_close()
+
+
+def test_proxy_rejects_oversized_response() -> None:
+    backend = _start_backend(_LargeHandler)
+    proxy = _start_proxy(backend, max_response_bytes=1024)
+    try:
+        status, _headers, _body = _request(proxy.address[1], "GET", "/")
+        assert status == 502
+    finally:
+        proxy.stop()
+        backend.shutdown()
+        backend.server_close()
+
+
+def test_proxy_streams_response_without_content_length() -> None:
+    backend = _start_backend(_NoLengthHandler)
+    proxy = _start_proxy(backend)
+    try:
+        status, _headers, body = _request(proxy.address[1], "GET", "/")
+        assert status == 200
+        assert len(body) == 10 * 8192
     finally:
         proxy.stop()
         backend.shutdown()
