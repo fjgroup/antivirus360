@@ -13,8 +13,9 @@ done
 
 systemctl disable --now antivirus360-health.timer antivirus360-scan.timer \
     antivirus360-compare.timer 2>/dev/null || true
-systemctl disable --now antivirus360d 2>/dev/null || true
+systemctl disable --now antivirus360d antivirus360-webshield 2>/dev/null || true
 rm -f /etc/systemd/system/antivirus360d.service \
+      /etc/systemd/system/antivirus360-webshield.service \
       /etc/systemd/system/antivirus360-scan.service \
       /etc/systemd/system/antivirus360-scan.timer \
       /etc/systemd/system/antivirus360-compare.service \

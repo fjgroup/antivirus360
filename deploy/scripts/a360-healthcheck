@@ -7,11 +7,37 @@ Se usa desde Monit/Argos para reiniciar el servicio si se cuelga.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import os
+import secrets
 import socket
 import sys
+import time
 
 DEFAULT_SOCKET = "/.socket/antivirus360/daemon.sock"
+DEFAULT_SECRET = "/etc/antivirus360/panel.secret"
+
+
+def _payload() -> bytes:
+    inner = json.dumps({"cmd": "ping"}, separators=(",", ":"))
+    secret_file = os.environ.get("A360_SECRET_FILE", DEFAULT_SECRET)
+    try:
+        secret = open(secret_file, encoding="utf-8").read().strip()
+    except OSError:
+        secret = ""
+    if not secret:
+        return (inner + "\n").encode("utf-8")
+    ts = int(time.time())
+    nonce = secrets.token_hex(16)
+    signature = hmac.new(
+        secret.encode("utf-8"),
+        f"{ts}.{nonce}.{inner}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    envelope = {"q": inner, "ts": ts, "nonce": nonce, "sig": signature}
+    return (json.dumps(envelope) + "\n").encode("utf-8")
 
 
 def main(argv: list[str]) -> int:
@@ -20,7 +46,7 @@ def main(argv: list[str]) -> int:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
             client.settimeout(5)
             client.connect(socket_path)
-            client.sendall(b'{"cmd": "ping"}\n')
+            client.sendall(_payload())
             data = client.recv(65536)
         response = json.loads(data)
     except (OSError, ValueError):

@@ -3,8 +3,16 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Iterator
 
-from antivirus360.db import apply_findings, looks_serialized, scan_database, serialize
-from antivirus360.vault import Vault
+import pytest
+
+from antivirus360.db import (
+    apply_findings,
+    looks_serialized,
+    restore_snapshot,
+    scan_database,
+    serialize,
+)
+from antivirus360.vault import Vault, VaultError
 
 
 class FakeDatabase:
@@ -113,3 +121,64 @@ def test_apply_skips_when_value_changed(tmp_path: Path) -> None:
     assert result["skipped"][0]["reason"] == "el valor cambió desde el escaneo"
     assert database.updated == []
     assert vault.list() == []
+
+
+def test_apply_stores_source_and_restore_rolls_back_row(tmp_path: Path) -> None:
+    payload = serialize(
+        {"title": "x", "content": '<iframe src="http://evil" width="0" height="0"></iframe>legit'}
+    )
+    database = FakeDatabase(
+        {"wp_options": [{"id": 1, "option_name": "widget_text", "option_value": payload}]}
+    )
+    findings = scan_database(database)
+    vault = Vault(tmp_path / "vault")
+    result = apply_findings(
+        database,
+        findings,
+        vault,
+        site="site1",
+        dry_run=False,
+        source="/home/virtual/site1/shadow/var/www/html/wp-config.php",
+    )
+
+    incident_id = result["applied"][0]["incident_id"]
+    entry = vault.load(incident_id)
+    assert entry.metadata["kind"] == "db_row"
+    assert entry.metadata["source"] == "/home/virtual/site1/shadow/var/www/html/wp-config.php"
+    cleaned = database.data["wp_options"][0]["option_value"]
+    assert "iframe" not in cleaned
+
+    restored = restore_snapshot(database, vault, incident_id)
+    assert restored["table"] == "wp_options"
+    assert restored["column"] == "option_value"
+    assert restored["keys"] == {"id": 1}
+    assert database.data["wp_options"][0]["option_value"] == payload
+    assert vault.load(incident_id).metadata["restored_at"]
+
+
+def test_restore_snapshot_rejects_corruption_and_non_db(tmp_path: Path) -> None:
+    database = FakeDatabase({"wp_options": [{"id": 1, "option_name": "x", "option_value": "v"}]})
+    vault = Vault(tmp_path / "vault")
+    not_db = vault.store_blob(
+        site="site1",
+        action="db_surgical",
+        identifier="x.y",
+        original=b"{}",
+        extra={"kind": "blob"},
+    )
+    with pytest.raises(VaultError, match="no es un snapshot"):
+        restore_snapshot(database, vault, not_db.incident_id)
+
+    payload = serialize({"content": "<script>eval('x')</script>"})
+    database = FakeDatabase(
+        {"wp_options": [{"id": 1, "option_name": "x", "option_value": payload}]}
+    )
+    findings = scan_database(database)
+    result = apply_findings(database, findings, vault, site="site1", dry_run=False)
+    incident_id = result["applied"][0]["incident_id"]
+    entry = vault.load(incident_id)
+    original_file = entry.directory / "original.bak.gz"
+    # Corrompe el snapshot para verificar la comprobación de hash.
+    original_file.write_bytes(b"corrupto")
+    with pytest.raises(VaultError, match="corrupto"):
+        restore_snapshot(database, vault, incident_id)

@@ -289,7 +289,12 @@
                             @if ($isAdmin)
                                 <td class="text-nowrap">{{ $entry['site'] ?: '-' }}</td>
                             @endif
-                            <td class="text-break">{{ $entry['path'] ?? '' }}</td>
+                            <td class="text-break">
+                                {{ $entry['path'] ?? '' }}
+                                @if (($entry['kind'] ?? '') === 'db_row' || !empty($entry['table']))
+                                    <span class="badge badge-info ml-1">fila de BD</span>
+                                @endif
+                            </td>
                             <td>{{ $actionLabels[$entry['action'] ?? ''] ?? ($entry['action'] ?? '') }}</td>
                             <td>
                                 @if ($restored)
@@ -299,8 +304,9 @@
                                 @endif
                             </td>
                             <td class="text-right">
-                                @if (!$restored && empty($entry['kind']))
-                                    <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/restore" class="mb-0">
+                                @if (!$restored)
+                                    <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/restore" class="mb-0"
+                                          onsubmit="return confirm('¿Restaurar la versión original guardada en el Vault?');">
                                         <input type="hidden" name="_token" value="{{ $csrf }}">
                                         <input type="hidden" name="incident_id" value="{{ $entry['incident_id'] }}">
                                         <button type="submit" class="btn btn-sm btn-outline-primary">
@@ -373,6 +379,43 @@
 @endif
 
 @if ($isAdmin)
+@php $notify = $Page->getNotifySettings(); @endphp
+<div class="card mt-3">
+    <div class="card-header">
+        <i class="fa fa-envelope"></i> Avisos por correo
+    </div>
+    <div class="card-body">
+        <p class="small text-muted mb-2">
+            Se envía un correo al administrador cuando aparece una detección nueva de
+            Antivirus360 o ClamAV (sin repetir avisos ya notificados). Usa el MTA local del
+            servidor (SMTP en 127.0.0.1 o <code>sendmail</code>).
+        </p>
+        <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/notify-settings" class="form-inline mb-2">
+            <input type="hidden" name="_token" value="{{ $csrf }}">
+            <label class="small mr-2 mb-1">
+                Correo del administrador
+                <input type="email" name="admin_email" class="form-control form-control-sm"
+                       value="{{ $notify['admin_email'] ?? '' }}" placeholder="admin@dominio.com">
+            </label>
+            <label class="small mr-2 mb-1">
+                <input type="checkbox" name="enabled" value="1"
+                       @if (!array_key_exists('enabled', $notify) || !empty($notify['enabled'])) checked @endif>
+                Avisos activos
+            </label>
+            <button type="submit" class="btn btn-sm btn-primary mb-1">
+                <i class="fa fa-save"></i> Guardar
+            </button>
+        </form>
+        <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/notify-test" class="mb-0">
+            <input type="hidden" name="_token" value="{{ $csrf }}">
+            <button type="submit" class="btn btn-sm btn-outline-secondary"
+                    @if (empty($notify['admin_email'])) disabled @endif>
+                <i class="fa fa-paper-plane"></i> Enviar correo de prueba
+            </button>
+        </form>
+    </div>
+</div>
+
 <div class="card mt-3 border-danger">
     <div class="card-header text-danger">
         <i class="fa fa-trash"></i> Desinstalar Antivirus360

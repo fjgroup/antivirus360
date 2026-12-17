@@ -12,6 +12,42 @@ UNIT=/etc/systemd/system/antivirus360d.service
 
 install -d -m 0755 "$ROOT" "$ROOT/daemon" "$SOCKET_DIR" "$STATE_DIR"
 
+# Secreto compartido panel <-> daemon (firma HMAC de las peticiones).
+SECRET_DIR=${A360_CONFIG_DIR:-/etc/antivirus360}
+SECRET_FILE="$SECRET_DIR/panel.secret"
+NOTIFY_FILE="$SECRET_DIR/notify.json"
+install -d -m 0700 "$SECRET_DIR"
+if [ ! -s "$SECRET_FILE" ]; then
+  python3 -c 'import secrets; print(secrets.token_hex(32))' > "$SECRET_FILE"
+  chmod 0600 "$SECRET_FILE"
+fi
+# Correo del administrador para avisos (si se indicó en install.sh o por entorno).
+if [ -n "${A360_ADMIN_EMAIL:-}" ]; then
+  python3 - "$NOTIFY_FILE" "$A360_ADMIN_EMAIL" <<'PY'
+import json, os, sys
+path, email = sys.argv[1], sys.argv[2].strip()
+try:
+    data = json.load(open(path, encoding="utf-8"))
+    if not isinstance(data, dict):
+        data = {}
+except Exception:
+    data = {}
+data["admin_email"] = email
+data["enabled"] = True
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump(data, handle, indent=2, ensure_ascii=False)
+    handle.write("\n")
+os.chmod(path, 0o600)
+PY
+  chmod 0600 "$NOTIFY_FILE"
+fi
+# Secreto del proxy opcional WebShield Nivel B (solo si se activa).
+SHIELD_SECRET="$SECRET_DIR/shield.secret"
+if [ ! -s "$SHIELD_SECRET" ]; then
+  python3 -c 'import secrets; print(secrets.token_hex(32))' > "$SHIELD_SECRET"
+  chmod 0600 "$SHIELD_SECRET"
+fi
+
 # Código del daemon (no copiar encima de sí mismo cuando se ejecuta desde la instalación).
 if [ "$SRC/daemon/src" != "$ROOT/daemon/src" ]; then
   install -d -m 0755 "$ROOT/daemon/src"
@@ -70,6 +106,25 @@ fi
 for BIN in a360 a360-compare a360-healthcheck a360-healthguard; do
   install -m 0755 "$SRC/deploy/scripts/$BIN" "/usr/local/bin/$BIN"
 done
+
+# WebShield Nivel B (proxy con desafío JS): opcional y solo opt-in. Se instala
+# la unidad si el administrador indica A360_WEBSHIELD_LISTEN y
+# A360_WEBSHIELD_BACKEND; nunca se activa por defecto ni toca Apache.
+WEBSHIELD_UNIT=/etc/systemd/system/antivirus360-webshield.service
+if [ -n "${A360_WEBSHIELD_LISTEN:-}" ] && [ -n "${A360_WEBSHIELD_BACKEND:-}" ]; then
+  SHIELD_EXTRA=""
+  [ "${A360_WEBSHIELD_SECURE:-0}" = "1" ] && SHIELD_EXTRA="--cookie-secure"
+  [ "${A360_WEBSHIELD_TRUST_PROXY:-0}" = "1" ] && SHIELD_EXTRA="$SHIELD_EXTRA --trust-proxy"
+  sed -e "s|/opt/antivirus360/daemon/.venv/bin/python|$VENV/bin/python|g" \
+      -e "s|/opt/antivirus360|$ROOT|g" \
+      -e "s|--listen 127.0.0.1:8081|--listen $A360_WEBSHIELD_LISTEN|g" \
+      -e "s|--backend 127.0.0.1:8080|--backend $A360_WEBSHIELD_BACKEND|g" \
+      -e "s|--cookie-ttl 86400|--cookie-ttl ${A360_WEBSHIELD_COOKIE_TTL:-86400} $SHIELD_EXTRA|g" \
+      "$SRC/deploy/systemd/antivirus360-webshield.service" > "$WEBSHIELD_UNIT"
+  systemctl daemon-reload
+  systemctl enable --now antivirus360-webshield >/dev/null
+  echo "WebShield Nivel B activo en $A360_WEBSHIELD_LISTEN -> $A360_WEBSHIELD_BACKEND"
+fi
 
 # Timers: escaneo semanal (A360), comparación mensual (A360+ClamAV) y salud.
 systemctl enable --now antivirus360-scan.timer antivirus360-compare.timer \

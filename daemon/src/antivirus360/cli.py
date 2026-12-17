@@ -27,12 +27,18 @@ from .compare import compare_corpus, compare_paths, render_path_report, render_r
 from .config import ScannerConfig
 from .core import StateStore
 from .daemon import DaemonConfig, run_daemon
-from .db import apply_findings, discover_databases, scan_database
+from .db import (
+    apply_findings,
+    discover_databases,
+    restore_snapshot_from_source,
+    scan_database,
+)
 from .db.backend import PYMYSQL_AVAILABLE, PymysqlDatabase
 from .models import ScanReport, Severity
 from .paths import SitePathResolver, site_webroots
 from .rules_check import check_rules, collect_files, render_report as render_rules_report
 from .scanner.engine import Scanner, default_rules_dir
+from .security import load_secret, sign_envelope
 from .simulate import run_simulation
 from .vault import DEFAULT_VAULT, Vault, VaultError, apply_removal
 from .watchdog import Monitor
@@ -164,6 +170,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="días que se conservan las comparaciones A360 vs ClamAV (0 = sin límite)",
     )
     daemon_run.add_argument(
+        "--secret-file",
+        type=Path,
+        default=Path("/etc/antivirus360/panel.secret"),
+        help="secreto compartido para firmar peticiones (si no existe, no se exige firma)",
+    )
+    daemon_run.add_argument(
+        "--notify-file",
+        type=Path,
+        default=Path("/etc/antivirus360/notify.json"),
+        help="configuración del correo de avisos del administrador",
+    )
+    daemon_run.add_argument(
         "--watch",
         action="append",
         default=None,
@@ -194,6 +212,34 @@ def build_parser() -> argparse.ArgumentParser:
     )
     daemon_analyze.add_argument(
         "--socket", type=Path, default=Path("/run/antivirus360/daemon.sock")
+    )
+
+    shield = sub.add_parser(
+        "webshield",
+        help="proxy inverso opcional con desafío JavaScript Proof-of-Work (WebShield Nivel B)",
+    )
+    shield.add_argument(
+        "--listen", default="127.0.0.1:8081", help="dirección donde escucha el proxy (host:puerto)"
+    )
+    shield.add_argument(
+        "--backend", default="127.0.0.1:8080", help="servidor de origen al que reenvía (host:puerto)"
+    )
+    shield.add_argument(
+        "--secret-file",
+        type=Path,
+        default=Path("/etc/antivirus360/shield.secret"),
+        help="secreto para firmar desafíos y cookies",
+    )
+    shield.add_argument("--difficulty", type=int, default=4, help="ceros hexadecimales exigidos al PoW")
+    shield.add_argument("--cookie-ttl", type=int, default=86400, help="validez de la cookie (segundos)")
+    shield.add_argument("--challenge-ttl", type=int, default=300, help="validez del desafío (segundos)")
+    shield.add_argument("--rate-limit", type=int, default=30, help="peticiones por ventana antes de desafiar")
+    shield.add_argument("--rate-window", type=float, default=60.0, help="ventana de tasa (segundos)")
+    shield.add_argument("--cookie-secure", action="store_true", help="marcar la cookie como Secure (HTTPS)")
+    shield.add_argument(
+        "--trust-proxy",
+        action="store_true",
+        help="usar CF-Connecting-IP/X-Forwarded-For como IP del cliente",
     )
 
     simulate = sub.add_parser(
@@ -299,6 +345,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_watch(args)
     if args.command == "daemon":
         return _run_daemon(args)
+    if args.command == "webshield":
+        return _run_webshield(args)
     if args.command == "simulate":
         return _run_simulate(args)
     if args.command == "compare":
@@ -581,9 +629,19 @@ def _run_clean(args: argparse.Namespace) -> int:
 
 
 def _run_restore(args: argparse.Namespace) -> int:
+    vault = Vault(args.vault)
     try:
-        target = Vault(args.vault).restore(args.incident, expected_path=args.path)
-    except (VaultError, OSError) as exc:
+        entry = vault.load(args.incident)
+        if entry.metadata.get("kind") == "db_row":
+            restored = restore_snapshot_from_source(vault, args.incident)
+            label = f"{restored['table']}.{restored['column']} {restored['keys']}"
+            if args.json:
+                print(json.dumps({"incident": args.incident, "restored": restored}, indent=2, ensure_ascii=False))
+            else:
+                print(f"Restaurado {label} desde el incidente {args.incident}")
+            return 0
+        target = vault.restore(args.incident, expected_path=args.path)
+    except (VaultError, OSError, RuntimeError) as exc:
         print(f"a360: {exc}", file=sys.stderr)
         return 2
     if args.json:
@@ -604,6 +662,7 @@ def _run_vault_list(args: argparse.Namespace) -> int:
             "created_at": entry.metadata.get("created_at"),
             "applied_at": entry.metadata.get("applied_at"),
             "restored_at": entry.metadata.get("restored_at"),
+            "kind": entry.metadata.get("kind"),
         }
         for entry in entries
     ]
@@ -878,6 +937,8 @@ def _run_daemon(args: argparse.Namespace) -> int:
         watch_paths=tuple(Path(path) for path in (args.watch or [])),
         watch_debounce=args.watch_debounce,
         retention_days=args.retention_days,
+        secret_file=args.secret_file,
+        notify_file=args.notify_file,
     )
     try:
         run_daemon(daemon_config, scanner)
@@ -962,10 +1023,12 @@ def _daemon_scan_all(socket_path: Path, virtual_root: Path) -> int:
 def _daemon_request(
     socket_path: Path, request: dict[str, object], timeout: float = 5.0
 ) -> dict[str, object]:
+    secret = load_secret()
+    payload = sign_envelope(dict(request), secret) if secret else request
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
         client.settimeout(timeout)
         client.connect(str(socket_path))
-        client.sendall(json.dumps(request).encode("utf-8") + b"\n")
+        client.sendall(json.dumps(payload).encode("utf-8") + b"\n")
         chunks: list[bytes] = []
         while True:
             chunk = client.recv(65536)
@@ -978,6 +1041,38 @@ def _daemon_request(
     if not payload:
         raise ValueError("respuesta vacía del demonio")
     return json.loads(payload)
+
+
+def _run_webshield(args: argparse.Namespace) -> int:
+    from .webshield import ShieldConfig, ShieldError, parse_host_port, run_proxy
+
+    try:
+        secret = args.secret_file.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        print(f"a360: no se pudo leer el secreto de WebShield ({args.secret_file}): {exc}", file=sys.stderr)
+        return 2
+    try:
+        listen_host, listen_port = parse_host_port(args.listen, default_port=8081)
+        backend_host, backend_port = parse_host_port(args.backend, default_port=8080)
+        config = ShieldConfig(
+            secret=secret,
+            listen_host=listen_host,
+            listen_port=listen_port,
+            backend_host=backend_host,
+            backend_port=backend_port,
+            difficulty=args.difficulty,
+            cookie_ttl=args.cookie_ttl,
+            challenge_ttl=args.challenge_ttl,
+            rate_limit=args.rate_limit,
+            rate_window=args.rate_window,
+            cookie_secure=args.cookie_secure,
+            trust_proxy=args.trust_proxy,
+        )
+        run_proxy(config)
+    except (ShieldError, OSError, ValueError) as exc:
+        print(f"a360: WebShield: {exc}", file=sys.stderr)
+        return 2
+    return 0
 
 
 def _run_watch(args: argparse.Namespace) -> int:
@@ -1060,7 +1155,14 @@ def _run_db(args: argparse.Namespace) -> int:
         try:
             findings = scan_database(database, tables=args.table, max_rows=args.max_rows)
             result = (
-                apply_findings(database, findings, vault, site=site, dry_run=not args.apply)
+                apply_findings(
+                    database,
+                    findings,
+                    vault,
+                    site=site,
+                    dry_run=not args.apply,
+                    source=str(credential.source),
+                )
                 if findings
                 else {"applied": [], "skipped": []}
             )

@@ -169,6 +169,47 @@ class Page extends Page_Container
     }
 
     /**
+     * Configuración de avisos por correo (solo administrador).
+     *
+     * @return array<string, mixed>
+     */
+    public function getNotifySettings(): array
+    {
+        $settings = \cmd('antivirus360_notify_settings');
+        return is_array($settings) && !isset($settings['error']) ? $settings : [];
+    }
+
+    /**
+     * Guarda el correo de avisos del administrador.
+     */
+    public function notifySettings()
+    {
+        $email = trim((string) ($_POST['admin_email'] ?? ''));
+        $enabled = !empty($_POST['enabled']) ? 1 : 0;
+        $result = \cmd('antivirus360_notify_save', $email, $enabled);
+        if (is_array($result) && isset($result['error'])) {
+            error('No se pudieron guardar los avisos: %s', $result['error']);
+        } elseif (is_array($result)) {
+            info('Ajustes de avisos guardados: %s', (string) ($result['admin_email'] ?: 'sin correo'));
+        }
+        return $this->index();
+    }
+
+    /**
+     * Envía un correo de prueba con la configuración actual.
+     */
+    public function notifyTest()
+    {
+        $result = \cmd('antivirus360_notify_test');
+        if (is_array($result) && isset($result['error'])) {
+            error('No se pudo enviar el correo de prueba: %s', $result['error']);
+        } elseif (is_array($result) && !empty($result['sent'])) {
+            info('Correo de prueba enviado por %s.', (string) ($result['via'] ?? 'MTA local'));
+        }
+        return $this->index();
+    }
+
+    /**
      * Hashes marcados como maliciosos desde el panel.
      *
      * @return list<array<string, mixed>>

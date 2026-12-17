@@ -1,0 +1,22 @@
+[Unit]
+Description=Antivirus360 WebShield (proxy inverso con desafio JS, opcional)
+Documentation=https://github.com/fjgroup/antivirus360
+After=network.target httpd.service
+Wants=network.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=/opt/antivirus360/daemon/.venv/bin/python -m antivirus360 webshield --listen 127.0.0.1:8081 --backend 127.0.0.1:8080 --secret-file /etc/antivirus360/shield.secret --difficulty 4 --cookie-ttl 86400
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+LimitNOFILE=4096
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

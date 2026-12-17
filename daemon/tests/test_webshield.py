@@ -1,0 +1,209 @@
+from __future__ import annotations
+
+import http.client
+import re
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlencode
+
+import pytest
+
+from antivirus360.webshield import (
+    ShieldConfig,
+    ShieldError,
+    ShieldProxy,
+    RateLimiter,
+    challenge_page,
+    cookie_is_valid,
+    create_challenge,
+    is_suspicious_path,
+    make_cookie,
+    parse_challenge,
+    parse_host_port,
+    solve_pow,
+    verify_pow,
+)
+
+SECRET = "s" * 64
+
+
+def test_challenge_sign_and_verify() -> None:
+    token = create_challenge(SECRET, now=1000)
+    ts, nonce = parse_challenge(SECRET, token, ttl=300, now=1100)
+    assert ts == 1000
+    assert len(nonce) == 32
+
+    with pytest.raises(ShieldError, match="firma"):
+        parse_challenge(SECRET, token + "x", ttl=300, now=1100)
+    with pytest.raises(ShieldError, match="expirado"):
+        parse_challenge(SECRET, token, ttl=300, now=1400)
+
+
+def test_pow_solve_and_verify() -> None:
+    solution = solve_pow("abc", 2)
+    assert verify_pow("abc", solution, 2)
+    assert not verify_pow("abc", solution + "x", 2)
+    assert not verify_pow("abc", "", 2)
+
+
+def test_cookie_bound_to_ip_and_expiry() -> None:
+    value = make_cookie(SECRET, ip="203.0.113.5", ttl=60, now=1000)
+    assert cookie_is_valid(SECRET, value, ip="203.0.113.5", now=1050)
+    assert not cookie_is_valid(SECRET, value, ip="203.0.113.6", now=1050)
+    assert not cookie_is_valid(SECRET, value, ip="203.0.113.5", now=1061)
+    assert not cookie_is_valid(SECRET, "basura", ip="203.0.113.5", now=1050)
+
+
+def test_rate_limiter_window() -> None:
+    limiter = RateLimiter(limit=2, window=10.0)
+    assert limiter.allow("1.1.1.1", now=0)
+    assert limiter.allow("1.1.1.1", now=1)
+    assert not limiter.allow("1.1.1.1", now=2)
+    assert limiter.allow("1.1.1.1", now=11)
+    assert limiter.allow("2.2.2.2", now=2)
+
+
+def test_suspicious_paths_and_helper() -> None:
+    assert is_suspicious_path("/wp-login.php", ("wp-login.php",))
+    assert is_suspicious_path("/?s=hola", ("?s=",))
+    assert not is_suspicious_path("/index.php", ("wp-login.php",))
+    assert parse_host_port("127.0.0.1:8081", default_port=80) == ("127.0.0.1", 8081)
+    assert parse_host_port("localhost", default_port=80) == ("localhost", 80)
+    page = challenge_page(challenge="abc", difficulty=3, next_target="/wp-login.php")
+    assert "/__a360/verify" in page
+    assert '"abc"' in page
+
+
+def test_config_validation() -> None:
+    with pytest.raises(ShieldError, match="secreto"):
+        ShieldConfig(secret="").validate()
+    with pytest.raises(ShieldError, match="dificultad"):
+        ShieldConfig(secret=SECRET, difficulty=0).validate()
+
+
+class _BackendHandler(BaseHTTPRequestHandler):
+    def log_message(self, fmt: str, *args: object) -> None:  # noqa: A003
+        return
+
+    def _reply(self) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length) if length else b""
+        payload = f"backend:{self.command}:{self.path}:{body.decode('utf-8', 'replace')}".encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    do_GET = do_POST = _reply
+
+
+@pytest.fixture()
+def stack():
+    backend = ThreadingHTTPServer(("127.0.0.1", 0), _BackendHandler)
+    backend_thread = threading.Thread(target=backend.serve_forever, daemon=True)
+    backend_thread.start()
+    config = ShieldConfig(
+        secret=SECRET,
+        listen_host="127.0.0.1",
+        listen_port=0,
+        backend_host="127.0.0.1",
+        backend_port=backend.server_address[1],
+        difficulty=1,
+        rate_limit=100,
+    )
+    proxy = ShieldProxy(config)
+    proxy.start()
+    try:
+        yield proxy
+    finally:
+        proxy.stop()
+        backend.shutdown()
+        backend.server_close()
+
+
+def _request(port: int, method: str, path: str, body: bytes | None = None, headers: dict[str, str] | None = None):
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    connection.request(method, path, body=body, headers=headers or {})
+    response = connection.getresponse()
+    payload = response.read()
+    result = response.status, dict(response.getheaders()), payload
+    connection.close()
+    return result
+
+
+def test_proxy_passes_normal_request(stack: ShieldProxy) -> None:
+    port = stack.address[1]
+    status, headers, body = _request(port, "GET", "/index.php?x=1")
+    assert status == 200
+    assert body == b"backend:GET:/index.php?x=1:"
+
+
+def test_proxy_challenges_suspicious_path_and_accepts_pow(stack: ShieldProxy) -> None:
+    port = stack.address[1]
+    status, headers, body = _request(port, "GET", "/wp-login.php")
+    assert status == 200
+    assert headers.get("X-A360-Shield") == "challenge"
+    html = body.decode("utf-8")
+    token = re.search(r'var challenge = "([^"]+)"', html).group(1)
+    next_path = re.search(r'name="next" value="([^"]+)"', html).group(1)
+    assert next_path == "/wp-login.php"
+
+    _ts, nonce = parse_challenge(SECRET, token, ttl=300)
+    solution = solve_pow(nonce, 1)
+    query = urlencode({"c": token, "n": solution, "next": next_path})
+    status, headers, body = _request(port, "GET", f"/__a360/verify?{query}")
+    assert status == 303
+    assert headers.get("Location") == "/wp-login.php"
+    cookie_pair = headers["Set-Cookie"].split(";", 1)[0]
+    assert cookie_pair.startswith("a360_shield=")
+
+    status, headers, body = _request(
+        port, "POST", "/wp-login.php", body=b"user=admin", headers={"Cookie": cookie_pair}
+    )
+    assert status == 200
+    assert body == b"backend:POST:/wp-login.php:user=admin"
+
+
+def test_proxy_rejects_invalid_solution_and_bad_cookie(stack: ShieldProxy) -> None:
+    port = stack.address[1]
+    token = create_challenge(SECRET)
+    query = urlencode({"c": token, "n": "0", "next": "/"})
+    status, _headers, _body = _request(port, "GET", f"/__a360/verify?{query}")
+    assert status == 403
+
+    status, headers, _body = _request(
+        port, "GET", "/wp-login.php", headers={"Cookie": "a360_shield=1.deadbeef"}
+    )
+    assert status == 200
+    assert headers.get("X-A360-Shield") == "challenge"
+
+
+def test_proxy_challenges_when_rate_limit_exceeded() -> None:
+    backend = ThreadingHTTPServer(("127.0.0.1", 0), _BackendHandler)
+    thread = threading.Thread(target=backend.serve_forever, daemon=True)
+    thread.start()
+    proxy = ShieldProxy(
+        ShieldConfig(
+            secret=SECRET,
+            listen_host="127.0.0.1",
+            listen_port=0,
+            backend_host="127.0.0.1",
+            backend_port=backend.server_address[1],
+            difficulty=1,
+            rate_limit=2,
+            rate_window=60,
+        )
+    )
+    proxy.start()
+    try:
+        port = proxy.address[1]
+        assert _request(port, "GET", "/")[0] == 200
+        assert _request(port, "GET", "/")[0] == 200
+        status, headers, _body = _request(port, "GET", "/")
+        assert status == 200
+        assert headers.get("X-A360-Shield") == "challenge"
+    finally:
+        proxy.stop()
+        backend.shutdown()
+        backend.server_close()

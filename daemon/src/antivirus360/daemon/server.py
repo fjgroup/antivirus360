@@ -21,8 +21,18 @@ from typing import Any
 from .. import __version__
 from ..compare import _clamav_scan as clamav_scan
 from ..core import StateStore
+from ..db import restore_snapshot_from_source
+from ..notifications import (
+    NotifyConfig,
+    is_valid_email,
+    load_notify_config,
+    notify_incidents,
+    save_notify_config,
+    send_test,
+)
 from ..paths import SitePathResolver, site_webroots
 from ..scanner import Scanner
+from ..security import EnvelopeError, ReplayCache, load_secret, open_envelope
 from ..vault import Vault, VaultError, apply_removal
 from ..watchdog import Monitor
 
@@ -47,6 +57,11 @@ class DaemonConfig:
     retention_days: int = 180
     # Cada cuánto se purga en segundo plano (0 = solo al arrancar y a mano).
     prune_interval: float = 86400.0
+    # Secreto compartido para firmar las peticiones del panel y del CLI.
+    # Si el archivo no existe, el daemon acepta peticiones sin firma.
+    secret_file: Path = Path("/etc/antivirus360/panel.secret")
+    # Correo del administrador para avisos de detecciones nuevas.
+    notify_file: Path = Path("/etc/antivirus360/notify.json")
 
 
 class Daemon:
@@ -65,6 +80,9 @@ class Daemon:
         self._watch_lock = threading.Lock()
         self._scanning: set[str] = set()
         self._scan_lock = threading.Lock()
+        self._secret = load_secret(config.secret_file)
+        self._replay = ReplayCache()
+        self.notify = load_notify_config(config.notify_file)
         self._refresh_hash_blacklist()
 
     # -- protocol ----------------------------------------------------------
@@ -112,6 +130,15 @@ class Daemon:
             if peer_uid != 0 and not self._is_panel(peer_uid):
                 return {"ok": False, "error": "no autorizado"}
             return {"ok": True, "data": self._prune_state()}
+        if command in {"notify_get", "notify_set", "notify_test"}:
+            if peer_uid != 0 and not self._is_panel(peer_uid):
+                return {"ok": False, "error": "no autorizado"}
+            if command == "notify_get":
+                self.notify = load_notify_config(self.config.notify_file)
+                return {"ok": True, "data": self.notify.to_dict()}
+            if command == "notify_set":
+                return self._notify_set(request)
+            return self._notify_test()
         if command in {"learn_hash", "hash_blacklist", "unlearn_hash"}:
             if peer_uid != 0 and not self._is_panel(peer_uid):
                 return {"ok": False, "error": "no autorizado"}
@@ -139,8 +166,9 @@ class Daemon:
             try:
                 report = self.scanner.scan(Path(path))
                 self._apply_whitelist(report)
-                self._record_report_incidents(report, site)
-                clamav = self._scan_with_clamav(report, site)
+                new_incidents = list(self._record_report_incidents(report, site))
+                clamav = self._scan_with_clamav(report, site, new_incidents)
+                self._notify_incidents(new_incidents)
             finally:
                 if site:
                     self._release_scan(site)
@@ -204,8 +232,18 @@ class Daemon:
             elif peer_uid != 0 and not self._is_panel(peer_uid):
                 return {"ok": False, "error": "site requerido"}
             try:
+                if entry.metadata.get("kind") == "db_row":
+                    restored_db = restore_snapshot_from_source(self.vault, incident_id)
+                    return {
+                        "ok": True,
+                        "data": {
+                            "incident_id": incident_id,
+                            "path": f"{restored_db['table']}.{restored_db['column']}",
+                            "kind": "db_row",
+                        },
+                    }
                 target = self.vault.restore(incident_id)
-            except (VaultError, OSError) as exc:
+            except (VaultError, OSError, RuntimeError) as exc:
                 return {"ok": False, "error": str(exc)}
             return {"ok": True, "data": {"incident_id": incident_id, "path": str(target)}}
         if command == "whitelist_add":
@@ -367,13 +405,16 @@ class Daemon:
                     self._watch_counts["whitelisted"] += 1
                 return
             site = SitePathResolver().resolve(path).site
-            self.state.record_incident(
+            incident = self._record_incident(
                 path=str(path),
                 action=result.recommended_action.value,
                 severity=result.max_severity.value,
                 rule_ids=[finding.rule_id for finding in remaining],
                 site=site,
+                sha256=digest,
             )
+            if incident is not None:
+                self._notify_incidents([incident])
 
     def _site_webroots(self) -> list[tuple[str, Path]]:
         return site_webroots(self.scanner.config.virtual_root)
@@ -397,6 +438,7 @@ class Daemon:
     def _compare_sites(self) -> dict[str, Any]:
         """Pasa A360 y ClamAV por los archivos web reales de cada sitio."""
         rows: list[dict[str, Any]] = []
+        new_incidents: list[dict[str, Any]] = []
         truncated = False
         for site, webroot in self._site_webroots():
             if not self._acquire_scan(site):
@@ -427,7 +469,7 @@ class Daemon:
         run_id = self.state.add_comparison("sitios", rows)
         for row in rows:
             if row["antivirus360"]:
-                self.state.record_incident(
+                incident = self._record_incident(
                     path=row["path"],
                     action=row.get("action", "review"),
                     severity=row.get("severity", "high"),
@@ -437,8 +479,10 @@ class Daemon:
                     sha256=row["sha256"],
                     run_id=run_id,
                 )
+                if incident is not None:
+                    new_incidents.append(incident)
             if row["clamav"]:
-                self.state.record_incident(
+                incident = self._record_incident(
                     path=row["path"],
                     action="review",
                     severity="high",
@@ -448,6 +492,9 @@ class Daemon:
                     sha256=row["sha256"],
                     run_id=run_id,
                 )
+                if incident is not None:
+                    new_incidents.append(incident)
+        self._notify_incidents(new_incidents)
         both = sum(1 for row in rows if row["antivirus360"] and row["clamav"])
         only_a360 = sum(1 for row in rows if row["antivirus360"] and not row["clamav"])
         only_clamav = sum(1 for row in rows if not row["antivirus360"] and row["clamav"])
@@ -598,14 +645,84 @@ class Daemon:
             self._record_report_incidents(remaining, site)
         return {"ok": True, "data": {"applied": applied, "skipped": skipped, "errors": errors}}
 
+    def _record_incident(
+        self,
+        *,
+        path: str,
+        action: str,
+        severity: str,
+        rule_ids: list[str],
+        site: str = "",
+        incident_uuid: str | None = None,
+        engine: str = "a360",
+        sha256: str = "",
+        run_id: str = "",
+    ) -> dict[str, Any] | None:
+        """Registra un incidente y lo devuelve solo si es nuevo (para avisar una vez)."""
+        row_id, created = self.state.record_incident_event(
+            path=path,
+            action=action,
+            severity=severity,
+            rule_ids=rule_ids,
+            site=site,
+            incident_uuid=incident_uuid,
+            engine=engine,
+            sha256=sha256,
+            run_id=run_id,
+        )
+        if not created:
+            return None
+        return {
+            "id": row_id,
+            "site": site,
+            "path": path,
+            "action": action,
+            "severity": severity,
+            "rule_ids": rule_ids,
+            "engine": engine,
+            "sha256": sha256,
+        }
+
+    def _notify_incidents(self, incidents: list[dict[str, Any]]) -> None:
+        if not incidents or not self.notify.enabled or not self.notify.admin_email:
+            return
+        result = notify_incidents(self.notify, incidents)
+        if not result.get("sent"):
+            print(f"a360: aviso por correo no enviado: {result.get('error', result.get('detail', ''))}", file=sys.stderr)
+
+    def _notify_set(self, request: dict[str, Any]) -> dict[str, Any]:
+        email = str(request.get("admin_email", "") or "").strip()
+        enabled = bool(request.get("enabled", True))
+        if email and not is_valid_email(email):
+            return {"ok": False, "error": "correo del administrador inválido"}
+        if enabled and not email:
+            return {"ok": False, "error": "indica un correo para activar los avisos"}
+        config = NotifyConfig(admin_email=email, enabled=enabled)
+        try:
+            save_notify_config(config, self.config.notify_file)
+        except OSError as exc:
+            return {"ok": False, "error": f"no se pudo guardar la configuración: {exc}"}
+        self.notify = config
+        return {"ok": True, "data": config.to_dict()}
+
+    def _notify_test(self) -> dict[str, Any]:
+        self.notify = load_notify_config(self.config.notify_file)
+        if not self.notify.admin_email:
+            return {"ok": False, "error": "configura primero el correo del administrador"}
+        result = send_test(NotifyConfig(admin_email=self.notify.admin_email, enabled=True))
+        if not result.get("sent"):
+            return {"ok": False, "error": str(result.get("error", "no se pudo enviar el correo"))}
+        return {"ok": True, "data": result}
+
     def _record_report_incidents(
         self, report: Any, site: str, *, engine: str = "a360", run_id: str = ""
-    ) -> None:
+    ) -> list[dict[str, Any]]:
         """Guarda como incidentes las detecciones de un escaneo bajo demanda."""
+        created: list[dict[str, Any]] = []
         for result in report.results:
             if not result.findings:
                 continue
-            self.state.record_incident(
+            incident = self._record_incident(
                 path=str(result.path),
                 action=result.recommended_action.value,
                 severity=result.max_severity.value,
@@ -615,8 +732,16 @@ class Daemon:
                 sha256=result.sha256,
                 run_id=run_id,
             )
+            if incident is not None:
+                created.append(incident)
+        return created
 
-    def _scan_with_clamav(self, report: Any, site: str) -> dict[str, Any]:
+    def _scan_with_clamav(
+        self,
+        report: Any,
+        site: str,
+        new_incidents: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         """Pasa ClamAV por los mismos archivos y registra sus detecciones."""
         hits: list[dict[str, Any]] = []
         for result in report.results[:MAX_COMPARE_FILES]:
@@ -626,7 +751,7 @@ class Daemon:
             if not detected:
                 continue
             rule_ids = _clamav_rule_ids(detail)
-            self.state.record_incident(
+            incident = self._record_incident(
                 path=str(result.path),
                 action="review",
                 severity="high",
@@ -635,6 +760,8 @@ class Daemon:
                 engine="clamav",
                 sha256=result.sha256,
             )
+            if incident is not None and new_incidents is not None:
+                new_incidents.append(incident)
             hits.append({"path": str(result.path), "detail": detail, "rule_ids": rule_ids})
         return {"hits": len(hits), "files": hits}
 
@@ -705,6 +832,12 @@ class Daemon:
                 if not isinstance(request, dict):
                     await _send(writer, {"ok": False, "error": "se esperaba un objeto JSON"})
                     continue
+                if self._secret:
+                    try:
+                        request = open_envelope(request, self._secret, self._replay)
+                    except EnvelopeError as exc:
+                        await _send(writer, {"ok": False, "error": str(exc)})
+                        continue
                 command = request.get("cmd")
                 if command in {"scan", "compare_sites"}:
                     response = await asyncio.to_thread(self.dispatch, request, peer_uid)

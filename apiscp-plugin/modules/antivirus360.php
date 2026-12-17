@@ -14,6 +14,10 @@ class Antivirus360_Module extends Module_Skeleton
     // /.socket es visible dentro del jail de ApisCP (como MySQL o PHP).
     public const DAEMON_SOCKET = '/.socket/antivirus360/daemon.sock';
 
+    // El instalador sustituye este marcador por el secreto compartido con el
+    // daemon (/etc/antivirus360/panel.secret). Vacío = peticiones sin firma.
+    private const HMAC_SECRET = '__A360_HMAC_SECRET__';
+
     protected $exportedFunctions = [
         '*' => PRIVILEGE_SITE | PRIVILEGE_USER,
         'status' => PRIVILEGE_SITE | PRIVILEGE_USER | PRIVILEGE_ADMIN,
@@ -32,6 +36,9 @@ class Antivirus360_Module extends Module_Skeleton
         'hash_blacklist' => PRIVILEGE_ADMIN,
         'unlearn_hash' => PRIVILEGE_ADMIN,
         'daemon_status' => PRIVILEGE_ADMIN,
+        'notify_settings' => PRIVILEGE_ADMIN,
+        'notify_save' => PRIVILEGE_ADMIN,
+        'notify_test' => PRIVILEGE_ADMIN,
         'uninstall' => PRIVILEGE_ADMIN,
     ];
 
@@ -102,7 +109,7 @@ class Antivirus360_Module extends Module_Skeleton
     }
 
     /**
-     * Restaura un archivo desde una copia del Vault (rollback completo).
+     * Restaura un archivo o una fila de BD desde una copia del Vault (rollback completo).
      */
     public function restore(string $incidentId): array|false
     {
@@ -303,11 +310,53 @@ class Antivirus360_Module extends Module_Skeleton
     }
 
     /**
+     * Configuración de avisos por correo (solo administrador).
+     */
+    public function notify_settings(): array|false
+    {
+        return $this->daemon('notify_get');
+    }
+
+    /**
+     * Guarda el correo del administrador y si los avisos están activos.
+     */
+    public function notify_save(string $email, int $enabled = 1): array|false
+    {
+        return $this->daemon('notify_set', [
+            'admin_email' => trim($email),
+            'enabled' => $enabled !== 0,
+        ]);
+    }
+
+    /**
+     * Envía un correo de prueba al administrador configurado.
+     */
+    public function notify_test(): array|false
+    {
+        return $this->daemon('notify_test');
+    }
+
+    /**
      * @param array<string, mixed> $params
      */
     private function daemon(string $command, array $params = []): array|false
     {
-        $payload = json_encode(['cmd' => $command] + $params);
+        $inner = json_encode(['cmd' => $command] + $params, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if ($inner === false) {
+            return error('no se pudo serializar la petición al daemon');
+        }
+        $secret = self::HMAC_SECRET;
+        if ($secret !== '' && $secret !== '__A360_HMAC_SECRET__') {
+            $ts = time();
+            $nonce = bin2hex(random_bytes(16));
+            $sig = hash_hmac('sha256', $ts . '.' . $nonce . '.' . $inner, $secret);
+            $payload = json_encode(
+                ['q' => $inner, 'ts' => $ts, 'nonce' => $nonce, 'sig' => $sig],
+                JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
+            );
+        } else {
+            $payload = $inner;
+        }
         if ($payload === false) {
             return error('no se pudo serializar la petición al daemon');
         }

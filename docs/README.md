@@ -1,10 +1,15 @@
 # Antivirus360 — Suite de Seguridad y Limpieza Quirúrgica para ApisCP
 
-> **Estado:** Fases 1–5 implementadas (v1 en desarrollo y validada en laboratorio)  
-> **Entorno de Laboratorio:** VirtualBox Linux (`192.168.1.101`)  
-> **Objetivo de Producción:** Servidor VPS Linux con ApisCP (Rocky Linux / AlmaLinux), 4 vCPU / 4 GB RAM como mínimo (6 GB recomendado por el pico de ClamAV)  
-> **Licencia:** Open source (MIT propuesta; a definir).  
-> **Alcance:** Suite completa por capas: limpieza quirúrgica → defensa proactiva/WAF → UI del panel ApisCP.  
+> **Estado:** v1 en desarrollo activo, funcional y validada en laboratorio (las últimas mejoras —correo, HMAC, rollback de BD y WebShield Nivel B— están pendientes de validar en la VM).
+>
+> **Entorno de Laboratorio:** VirtualBox Linux (`192.168.1.101`)
+>
+> **Objetivo de Producción:** Servidor VPS Linux con ApisCP (Rocky Linux / AlmaLinux), 4 vCPU / 4 GB RAM como mínimo (6 GB recomendado por el pico de ClamAV)
+>
+> **Licencia:** MIT (proyecto público en desarrollo, sin garantías; ver `LICENSE`).
+>
+> **Alcance:** Suite completa por capas: limpieza quirúrgica → defensa proactiva/WAF → UI del panel ApisCP.
+>
 > **ClamAV:** se mantiene como complemento hasta validar el reemplazo; no se apaga a ciegas.
 
 ---

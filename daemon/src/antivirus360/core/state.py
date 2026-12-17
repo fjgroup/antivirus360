@@ -158,6 +158,33 @@ class StateStore:
         run_id: str = "",
     ) -> int:
         """Registra un incidente; si ya existe uno idéntico (sitio+ruta+motor+reglas) lo actualiza."""
+        row_id, _created = self.record_incident_event(
+            path=path,
+            action=action,
+            severity=severity,
+            rule_ids=rule_ids,
+            site=site,
+            incident_uuid=incident_uuid,
+            engine=engine,
+            sha256=sha256,
+            run_id=run_id,
+        )
+        return row_id
+
+    def record_incident_event(
+        self,
+        *,
+        path: str,
+        action: str,
+        severity: str,
+        rule_ids: list[str],
+        site: str = "",
+        incident_uuid: str | None = None,
+        engine: str = "a360",
+        sha256: str = "",
+        run_id: str = "",
+    ) -> tuple[int, bool]:
+        """Como record_incident, pero indica si el incidente es nuevo (para avisar una sola vez)."""
         normalized = sorted(rule_ids)
         with self._lock:
             rows = self._connection.execute(
@@ -177,7 +204,7 @@ class StateStore:
                         (action, severity, sha256, run_id, time.time(), row["id"]),
                     )
                     self._connection.commit()
-                    return int(row["id"])
+                    return int(row["id"]), False
             cursor = self._connection.execute(
                 "INSERT INTO incidents (site, path, action, severity, rule_ids, incident_uuid, "
                 "engine, sha256, run_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -195,7 +222,7 @@ class StateStore:
                 ),
             )
             self._connection.commit()
-            return int(cursor.lastrowid or 0)
+            return int(cursor.lastrowid or 0), True
 
     def clear_incidents(self, path: str, site: str = "", engine: str | None = None) -> int:
         """Elimina los incidentes de una ruta (tras una limpieza correcta)."""

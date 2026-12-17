@@ -35,6 +35,7 @@ Se compila `snuffleupagus.so` contra las versiones de PHP instaladas en el servi
   - Bloqueo de `system()`, `exec()`, `shell_exec()`, `passthru()`, `proc_open()` cuando el script invocador reside en rutas de escritura pública (`*/wp-content/uploads/*`, `*/tmp/*`, `*/cache/*`) o cuando el argumento contiene patrones de inyección de comandos (`|`, `;`, `` ` ``, `curl`, `wget`).
 - **Modo Simulación vs Modo Bloqueo:**
   - Cada regla soporta `.simulation()` (solo registra en syslog/journald para nuestro daemon sin romper apps legítimas) antes de pasar a `.drop()` en producción.
+- **Aclaración importante sobre las reglas incluidas:** el archivo `rules/snuffleupagus/antivirus360.rules` contiene solo reglas conservadoras activas (cookies, `mail()` y ejecución/inclusión desde directorios de escritura pública). Las opciones agresivas (`unserialize_hmac`, `readonly_exec`, `global_strict` y el bloqueo de `eval`) están **comentadas y son opt-in**: Antivirus360 no las activa ni las desactiva automáticamente. El instalador tampoco compila ni carga la extensión Snuffleupagus por el momento: instalarla es una decisión manual del administrador por cada versión de PHP.
 - **Telemetría hacia `antivirus360d`:**
   - Un lector de `journald` / syslog en `antivirus360d` captura los eventos `[snuffleupagus]` en tiempo real, los atribuye al `siteXX` correspondiente por ruta y los muestra en el panel del cliente como **"Ataque Proactivo Bloqueado"** (disparando opcionalmente un escaneo quirúrgico inmediato del archivo involucrado).
 
@@ -85,6 +86,12 @@ Imunify360 usa un proxy inverso para presentar un desafío JavaScript o CAPTCHA 
     1. Si una IP supera un umbral de peticiones a rutas dinámicas (`wp-login.php`, `xmlrpc.php`, búsqueda `?s=`) o tiene baja reputación en CrowdSec, el proxy responde HTTP `200`/`429` con una página HTML ligera y un **desafío criptográfico SHA-256 (*Proof-of-Work*) en JavaScript**.
     2. Un navegador real resuelve el desafío en ~50–150 ms de forma transparente, recibe una cookie firmada HMAC válida por 24 horas y pasa normalmente a Apache/ApisCP.
     3. Bots simples (`curl`, `python-requests`, botnets HTTP sin motor JS) quedan bloqueados en el proxy sin consumir ni un solo worker de PHP-FPM ni consultas a MariaDB.
+   - **Implementación en Antivirus360 (`a360 webshield`, opt-in):**
+     - Proxy HTTP ligero en Python (`daemon/src/antivirus360/webshield.py`) que escucha por defecto en `127.0.0.1:8081` y reenvía al origen (`127.0.0.1:8080` u otro). No se instala ni se activa solo: requiere indicar `A360_WEBSHIELD_LISTEN` y `A360_WEBSHIELD_BACKEND` al ejecutar `install.sh` (o arrancarlo a mano con `a360 webshield --listen ... --backend ... --secret-file /etc/antivirus360/shield.secret`).
+     - Desafía cuando la IP supera el límite de tasa (`--rate-limit`, `--rate-window`) o cuando la ruta es sensible (`wp-login.php`, `xmlrpc.php`, `/wp-admin`, `/administrator`, `/phpmyadmin`, `/.env`, `/wp-json/wp/v2/users`, búsquedas `?s=`).
+     - El desafío es un PoW SHA-256 (`--difficulty`, 4 ceros hexadecimales por defecto) firmado con HMAC; al resolverlo, el navegador llama a `/__a360/verify`, que valida firma, vigencia y solución y entrega la cookie `a360_shield` firmada por HMAC, ligada a la IP, válida 24 h (`--cookie-ttl`). La cookie se puede marcar `Secure` (`--cookie-secure`) y respetar proxies de confianza (`--trust-proxy`, usa `CF-Connecting-IP`/`X-Forwarded-For`).
+     - Los bots sin JavaScript reciben la página del desafío y no alcanzan Apache, PHP-FPM ni MariaDB. El proxy no se interpone en peticiones normales por debajo del umbral, por lo que el impacto es mínimo.
+     - Para producción se recomienda ponerlo detrás de TLS (o con `--cookie-secure` delante de un terminador HTTPS) y ajustar los umbrales por sitio.
   - *(Nota: En servidores ApisCP donde Nginx no esté como proxy frontend por defecto, se recomienda comenzar con Nivel A — CrowdSec + `nftables` + ModSecurity — y habilitar Nivel B como servicio proxy opcional por puerto o en un nodo/VIP de prueba en VirtualBox `192.168.1.101`).*
 
 ### Nivel C — Cloudflare como perímetro (recomendado si el cliente ya usa Cloudflare)

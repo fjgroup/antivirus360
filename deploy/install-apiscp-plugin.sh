@@ -12,7 +12,18 @@ install -m 0644 "$SRC/apps/antivirus360/application.yml" "$APNSCP_ROOT/apps/anti
 install -m 0644 "$SRC/apps/antivirus360/antivirus360.php" "$APNSCP_ROOT/apps/antivirus360/"
 install -m 0644 "$SRC/apps/antivirus360/routes.php" "$APNSCP_ROOT/apps/antivirus360/"
 install -m 0644 "$SRC/apps/antivirus360/views/index.blade.php" "$APNSCP_ROOT/apps/antivirus360/views/"
-install -m 0644 "$SRC/modules/antivirus360.php" "$APNSCP_ROOT/lib/modules/antivirus360.php"
+# Inyecta el secreto compartido (solo hexadecimal) en el módulo instalado.
+SECRET_FILE=${A360_CONFIG_DIR:-/etc/antivirus360}/panel.secret
+SECRET=""
+if [ -r "$SECRET_FILE" ]; then
+  SECRET=$(tr -d '\r\n' < "$SECRET_FILE")
+  case "$SECRET" in
+    *[!0-9a-fA-F]*) SECRET="" ;;
+  esac
+fi
+sed "s|__A360_HMAC_SECRET__|$SECRET|g" \
+  "$SRC/modules/antivirus360.php" > "$APNSCP_ROOT/lib/modules/antivirus360.php"
+chmod 0644 "$APNSCP_ROOT/lib/modules/antivirus360.php"
 
 # El menú se construye desde config/custom/templates/<rol>.php y se cachea por sesión.
 TEMPLATES="$APNSCP_ROOT/config/custom/templates"

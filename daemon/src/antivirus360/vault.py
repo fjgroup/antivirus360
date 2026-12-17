@@ -148,6 +148,13 @@ class Vault:
         _write_metadata(entry.directory, metadata)
         return VaultEntry(entry.incident_id, entry.site, entry.directory, metadata)
 
+    def mark_restored(self, incident_id: str) -> VaultEntry:
+        entry = self.load(incident_id)
+        metadata = dict(entry.metadata)
+        metadata["restored_at"] = _now()
+        _write_metadata(entry.directory, metadata)
+        return VaultEntry(entry.incident_id, entry.site, entry.directory, metadata)
+
     # -- read / restore ----------------------------------------------------
     def load(self, incident_id: str) -> VaultEntry:
         matches = list(self.root.glob(f"*/{incident_id}"))

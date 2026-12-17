@@ -27,13 +27,15 @@ No reemplaza a ClamAV: es una **capa adicional** para el código web que ClamAV 
 - Análisis con **YARA + heurísticas + AST de PHP** (`nikic/php-parser`), con planes de extirpación quirúrgica.
 - Verificación de integridad de **WordPress** (checksums oficiales) y auditoría de **Joomla, Moodle y Laravel**.
 - Escaneo y limpieza de **bases de datos de CMS** (MariaDB/MySQL) respetando datos serializados de PHP.
-- **Vault** con snapshot, `diff`, restauración y rollback; el original nunca se pierde.
+- **Vault** con snapshot, `diff`, restauración y rollback de archivos **y de filas de base de datos**; el original nunca se pierde.
 - **Vigilancia en tiempo real** con `fanotify` y caché SQLite WAL.
-- **Daemon** con socket Unix y autorización por sitio (`SO_PEERCRED`): cada cliente solo ve y escanea su propio sitio.
+- **Daemon** con socket Unix, autorización por sitio (`SO_PEERCRED`) y **firma HMAC-SHA256** compartida con el panel y el CLI.
+- **Avisos por correo**: al aparecer una detección nueva se envía un email al administrador mediante el MTA local (se configura en la instalación o desde el panel; incluye correo de prueba).
 - **Panel ApisCP**: el administrador ve y analiza todos los sitios; cada cliente analiza, limpia y restaura el suyo.
 - **Automatización**: escaneo A360 semanal, análisis A360+ClamAV mensual y comprobación de salud cada minuto.
+- **WebShield Nivel B opcional**: proxy inverso con desafío JavaScript Proof-of-Work y cookie firmada; solo se activa si el administrador lo indica (`a360 webshield` / variables de instalación).
 - Bajo consumo: el daemon usa ~29–38 MB RSS (frente a ~1.1 GB de `clamd`).
-- Incluye reglas de Virtual Patching (ModSecurity), Snuffleupagus y jaula Fail2ban (WebShield Nivel A).
+- Incluye reglas ampliadas de YARA, Virtual Patching (ModSecurity), Snuffleupagus y jaula Fail2ban (WebShield Nivel A) en el repositorio. Las reglas agresivas de Snuffleupagus son opt-in y comentadas: **nunca se activan solas ni se desactiva nada por defecto**.
 
 ---
 
@@ -47,6 +49,8 @@ En el servidor con ApisCP, como `root`:
 git clone https://github.com/fjgroup/antivirus360.git /root/a360 && cd /root/a360 && sudo ./deploy/install.sh
 ```
 
+Durante la instalación se solicita el **correo del administrador** para los avisos de detecciones (puedes omitirlo con Enter o pasarlo sin interacción con `--admin-email admin@dominio.com`). Después puedes cambiarlo desde el panel de administrador.
+
 ### Requisitos
 
 - **ApisCP 8** (Rocky Linux 9 / AlmaLinux 9 o compatible) con acceso `root`.
@@ -58,10 +62,12 @@ git clone https://github.com/fjgroup/antivirus360.git /root/a360 && cd /root/a36
 Es idempotente (instala o actualiza):
 
 1. Copia el proyecto a `/opt/antivirus360` y crea su entorno virtual con `yara-python` y `PyMySQL`.
-2. Instala y arranca el servicio `antivirus360d` (socket en `/.socket/antivirus360/daemon.sock`) con la unidad `systemd` endurecida.
-3. Instala los comandos `a360`, `a360-compare` y `a360-healthcheck` en `/usr/local/bin`.
-4. Instala el chequeo de Monit (`/etc/monit.d/antivirus360.conf`).
-5. Integra el panel ApisCP: app `antivirus360`, módulo y entrada en el menú lateral para administrador y clientes.
+2. Genera el secreto compartido `/etc/antivirus360/panel.secret` (solo `root`, 0600) que firma las peticiones entre panel, CLI y daemon, y guarda el correo del administrador en `/etc/antivirus360/notify.json`.
+3. Instala y arranca el servicio `antivirus360d` (socket en `/.socket/antivirus360/daemon.sock`) con la unidad `systemd` endurecida.
+4. Instala los comandos `a360`, `a360-compare`, `a360-healthcheck` y `a360-healthguard` en `/usr/local/bin`.
+5. Instala el chequeo de Monit (`/etc/monit.d/antivirus360.conf`).
+6. Integra el panel ApisCP: app `antivirus360`, módulo y entrada en el menú lateral para administrador y clientes.
+7. Opcional (opt-in): si defines `A360_WEBSHIELD_LISTEN` y `A360_WEBSHIELD_BACKEND` al instalar, crea y arranca el proxy WebShield Nivel B. Sin esas variables no se activa ni se toca Apache.
 
 ### Comprobar la instalación
 
@@ -87,8 +93,8 @@ sudo ./deploy/install.sh
 
 ### Desde el panel
 
-- **Administrador**: ve los incidentes de todos los sitios, el Vault, el comparador A360 vs ClamAV y puede lanzar **Analizar ahora** (A360 + ClamAV en todos los sitios).
-- **Cliente**: ve los incidentes de su sitio, ejecuta **Escanear mi sitio** (A360 + ClamAV solo en su cuenta), limpia, restaura desde el Vault y gestiona su lista blanca.
+- **Administrador**: ve los incidentes de todos los sitios, el Vault, el comparador A360 vs ClamAV, puede lanzar **Analizar ahora** (A360 + ClamAV en todos los sitios) y configurar el **correo de avisos** (dirección, activar/desactivar y enviar prueba).
+- **Cliente**: ve los incidentes de su sitio, ejecuta **Escanear mi sitio** (A360 + ClamAV solo en su cuenta), limpia, restaura desde el Vault (archivos o filas de BD) y gestiona su lista blanca.
 
 Los incidentes se muestran en una sola tabla con el motor (`a360` / `clamav`) y el sitio. Al limpiar o restaurar un archivo, su incidente desaparece.
 
@@ -102,9 +108,11 @@ a360 scan-all               # A360 en todos los sitios (registra incidentes)
 a360 analyze                # A360 + ClamAV en todos los sitios
 a360 clean /ruta/archivo.php            # simulación de limpieza
 a360 clean /ruta/archivo.php --apply    # limpia y guarda en el Vault
-a360 vault                  # copias guardadas
-a360 restore <id>           # restaura desde el Vault
+a360 vault                  # copias guardadas (archivos y filas de BD)
+a360 restore <id>           # restaura un archivo o una fila de BD desde el Vault
 a360 prune                  # purga comparaciones antiguas y caché huérfana
+a360 webshield --listen 127.0.0.1:8081 --backend 127.0.0.1:8080 \
+  --secret-file /etc/antivirus360/shield.secret   # WebShield Nivel B (opt-in)
 ```
 
 ### Automatización
@@ -159,25 +167,28 @@ Para borrar también los datos tras usarlo: `sudo a360 uninstall --yes --purge`.
 | `A360_ROOT` | Código y entorno virtual | `/opt/antivirus360` |
 | `A360_STATE_DIR` | Estado: incidentes, Vault, lista blanca, caché | `/var/lib/antivirus360` |
 | `A360_SOCKET_DIR` | Socket Unix del daemon | `/.socket/antivirus360` |
+| `A360_CONFIG_DIR` | Secretos y configuración (`panel.secret`, `notify.json`, `shield.secret`) | `/etc/antivirus360` |
+| `A360_ADMIN_EMAIL` / `--admin-email` | Correo del administrador para avisos | se pregunta en instalación |
+| `A360_WEBSHIELD_LISTEN` / `A360_WEBSHIELD_BACKEND` | Activan WebShield Nivel B (opt-in) | desactivado |
 | `APNSCP_ROOT` | Instalación de ApisCP | `/usr/local/apnscp` |
 
 ---
 
 ## Estado del proyecto
 
-**Versión 1, en desarrollo activo.** Es funcional y está validada de punta a punta en un laboratorio con ApisCP 8 (Rocky Linux 9.8, PHP 8.4, Python 3.9) y MariaDB 11.4: instalación, panel, escaneo, limpieza quirúrgica, Vault/rollback, comparador con ClamAV, timers, desinstalación y reinstalación. Calidad: **140 pruebas automatizadas**; el daemon consume ~29–38 MB RSS en la VM.
+**Versión 1, en desarrollo activo.** Es funcional y está validada de punta a punta en un laboratorio con ApisCP 8 (Rocky Linux 9.8, PHP 8.4, Python 3.9) y MariaDB 11.4: instalación, panel, escaneo, limpieza quirúrgica, Vault/rollback, comparador con ClamAV, timers, desinstalación y reinstalación. Calidad: **172 pruebas automatizadas** (1 omitida por depender de binarios locales); el daemon consume ~29–38 MB RSS en la VM.
 
-**Qué está implementado:** motor de escaneo (YARA, heurísticas, AST PHP), Vault con rollback, checksums de CMS, limpieza de bases de datos, daemon con socket Unix y watchdog `fanotify`, WAF/Virtual Patching, Snuffleupagus, WebShield Nivel A (Fail2ban + firewall), panel de administrador y clientes, timers automáticos y licencia MIT.
+**Qué está implementado:** motor de escaneo (YARA ampliado con webshells PHP, skimmers JS, mineros y `.htaccess`, heurísticas, AST PHP), Vault con rollback de archivos y de filas de BD, checksums de CMS, limpieza de bases de datos, daemon con socket Unix, watchdog `fanotify` y firmas HMAC, avisos por correo al administrador, WAF/Virtual Patching y reglas de Snuffleupagus/Fail2ban listas en el repositorio, WebShield Nivel A (Fail2ban) y Nivel B (proxy con desafío JS opt-in), panel de administrador y clientes, timers automáticos y licencia MIT.
 
 **Qué falta por implementar o mejorar:**
 
+- **Validar en la VM las últimas mejoras:** el laboratorio VirtualBox estaba apagado al integrar avisos por correo, HMAC, rollback de BD, WebShield Nivel B y reglas YARA nuevas; hay que desplegar desde GitHub y pasar el ciclo instalar → verificar → desinstalar → reinstalar cuando vuelva a estar en línea.
 - **Validación en un VPS de producción real:** hasta ahora solo se ha probado en el laboratorio; falta desplegarlo y observarlo en un servidor real durante algunas semanas.
-- **Notificaciones externas vía Argos:** A360 instala el chequeo de Monit, pero los avisos por un canal externo (ntfy, Pushover, Slack, etc.) requieren configurar `/root/.argos.conf` en el servidor; sin eso, no salen alertas.
-- **Rollback automático de filas de base de datos:** la limpieza de BD guarda un snapshot de la fila en el Vault, pero restaurarla hoy es manual (no hay rollback automático como en archivos).
-- **WebShield Nivel B:** el proxy con desafío JavaScript Proof-of-Work no está implementado.
-- **Endurecimiento del canal panel–daemon:** hoy se protege con el socket Unix, permisos y autorización por `SO_PEERCRED`/sitio; falta añadir firma HMAC con secreto compartido.
-- **Reglas YARA comunitarias:** el flujo de PR con compuerta de calidad (`a360 rules-check` + CI) ya existe; falta ampliar el conjunto de reglas.
-- **Snuffleupagus:** las opciones agresivas quedan opt-in y no se activan por defecto.
+- **Notificaciones externas vía Argos:** los avisos por correo salen por el MTA local del servidor; para canales externos (ntfy, Pushover, Slack, etc.) sigue haciendo falta configurar `/root/.argos.conf`. Sin eso, Argos no envía alertas externas.
+- **Instalación automática de capas opt-in:** las reglas de ModSecurity, Fail2ban y Snuffleupagus están en el repositorio, pero el instalador no las aplica ni compila Snuffleupagus (requiere compilar la extensión Zend por versión de PHP). Las opciones agresivas de Snuffleupagus (`unserialize_hmac`, `readonly_exec`, `global_strict`, bloqueo de `eval`) quedan comentadas y opt-in; nada se desactiva automáticamente.
+- **WebShield Nivel B en producción:** el proxy funciona como servicio aparte; falta conectarlo delante de Apache/TLS en un servidor real y ajustar umbrales de tasa por sitio.
+- **Correo con SMTP autenticado externo:** hoy se usa el MTA local (`127.0.0.1:25` o `sendmail`); no hay configuración de credenciales SMTP remotas.
+- **Reglas YARA comunitarias:** el flujo de PR con compuerta de calidad (`a360 rules-check` + CI) existe y el conjunto se amplió; sigue abierto a más familias y variantes revisadas por PR.
 
 El autor no garantiza su idoneidad para todo entorno (ver [`LICENSE`](LICENSE)).
 
