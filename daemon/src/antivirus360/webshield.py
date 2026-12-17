@@ -198,10 +198,12 @@ def challenge_page(
     difficulty: int,
     next_target: str,
     verify_path: str = VERIFY_PATH,
+    pow_nonce: str | None = None,
 ) -> str:
     """HTML ligero con el desafío SHA-256 resuelto en JavaScript."""
     next_attr = _html_escape(next_target)
     challenge_js = json.dumps(challenge)
+    nonce_js = json.dumps(pow_nonce if pow_nonce is not None else challenge)
     verify_js = json.dumps(verify_path)
     return f"""<!doctype html>
 <html lang="es">
@@ -234,6 +236,7 @@ activa JavaScript y recarga la página.</p>
 <script>
 (function () {{
   var challenge = {challenge_js};
+  var powNonce = {nonce_js};
   var difficulty = {int(difficulty)};
   var prefix = "";
   for (var i = 0; i < difficulty; i++) prefix += "0";
@@ -292,7 +295,7 @@ activa JavaScript y recarga la página.</p>
     var end = counter + 512;
     for (; counter < end; counter++) {{
       var sol = String(counter);
-      if (sha256Hex(challenge + ":" + sol).slice(0, difficulty) === prefix) {{
+      if (sha256Hex(powNonce + ":" + sol).slice(0, difficulty) === prefix) {{
         document.getElementById("a360-c").value = challenge;
         document.getElementById("a360-n").value = sol;
         document.getElementById("a360-form").submit();
@@ -435,8 +438,14 @@ class ShieldProxy:
                     self._proxy(target, body)
                     return
                 challenge = create_challenge(config.secret)
+                _ts, pow_nonce = parse_challenge(
+                    config.secret, challenge, ttl=config.challenge_ttl
+                )
                 page = challenge_page(
-                    challenge=challenge, difficulty=config.difficulty, next_target=target
+                    challenge=challenge,
+                    difficulty=config.difficulty,
+                    next_target=target,
+                    pow_nonce=pow_nonce,
                 ).encode("utf-8")
                 self._respond(
                     200,

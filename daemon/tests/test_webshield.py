@@ -74,6 +74,16 @@ def test_suspicious_paths_and_helper() -> None:
     assert '"abc"' in page
 
 
+def test_challenge_page_solves_the_signed_nonce() -> None:
+    token = create_challenge(SECRET, now=1000)
+    _ts, nonce = parse_challenge(SECRET, token, ttl=300, now=1000)
+    page = challenge_page(
+        challenge=token, pow_nonce=nonce, difficulty=1, next_target="/wp-login.php"
+    )
+    assert f'var powNonce = "{nonce}"' in page
+    assert 'sha256Hex(powNonce + ":" + sol)' in page
+
+
 def test_config_validation() -> None:
     with pytest.raises(ShieldError, match="secreto"):
         ShieldConfig(secret="").validate()
