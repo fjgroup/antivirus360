@@ -75,6 +75,8 @@ flowchart LR
 
 > **Regla de secuencia:** ninguna mutación de archivos antes de que exista el Vault. La Fase 1 trabaja en modo *dry-run* (reporte y `diff`); la escritura quirúrgica se habilita al comienzo de la Fase 2 con el Vault ya operativo.
 
+> **Estado global (17-dic-2026):** las fases 0–5 están entregadas en el repositorio y la auditoría de código A–D está cerrada. La suite completa pasa (220 pruebas; las omitidas fuera de Linux son de permisos/symlinks POSIX). Pendiente de validación, no de desarrollo: el ciclo final de reinstalación limpia en el laboratorio y la observación en un VPS real de producción. Los estados por fase que siguen se anotaron el 13-dic-2026 y se conservan como registro histórico.
+
 ### Fase 0 — Preparación del Laboratorio e Inspección ApisCP (Semana 1)
 - Validar conectividad SSH hacia `192.168.1.101`, crear snapshot base en VirtualBox y provisionar sitios de prueba (`site1`, `site2`) con WordPress y Joomla.
 - Documentar las versiones exactas de Kernel, Python, PHP-FPM, Apache/ModSecurity y estructura de plantillas Blade en el `192.168.1.101`.

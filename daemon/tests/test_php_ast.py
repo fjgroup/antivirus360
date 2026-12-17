@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from antivirus360.scanner.php_ast import PhpAstWorker, _resolve_php_binary
+from antivirus360.scanner.php_ast import PhpAstPool, PhpAstWorker, _resolve_php_binary
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PHP_WORKER = REPO_ROOT / "php-ast-worker" / "bin" / "worker.php"
@@ -21,6 +21,16 @@ pytestmark = pytest.mark.skipif(not PHP_READY, reason="PHP o nikic/php-parser no
 def test_ping() -> None:
     with PhpAstWorker(PHP_WORKER) as worker:
         assert worker.ping()["pong"] is True
+
+
+def test_pool_ping_and_analyze() -> None:
+    pool = PhpAstPool(PHP_WORKER, size=2)
+    try:
+        assert pool.ping()["pong"] is True
+        result = pool.analyze(b"<?php echo 1;", "clean.php")
+        assert result["findings"] == []
+    finally:
+        pool.close()
 
 
 def test_analyze_infected_functions(fixtures_dir: Path) -> None:

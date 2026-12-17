@@ -79,6 +79,20 @@ def test_fromcharcode_is_removed_as_a_complete_call() -> None:
     assert finding.replacement == "hola  fin"
 
 
+def test_js_skimmer_with_atob_is_reported_but_not_cleaned() -> None:
+    value = (
+        "<script>var s=document.createElement('script');"
+        "s.text=atob('ZWNobyAx');document.head.appendChild(s);</script>"
+    )
+
+    finding = analyze_value("wp_posts", "post_content", {"ID": 7}, value)
+
+    assert finding is not None
+    assert "A360-DB-JS-SKIM-ATOB" in finding.rule_ids
+    assert finding.cleanable is False
+    assert finding.replacement is None
+
+
 def test_spam_anchor_is_removed_completely() -> None:
     value = 'texto <a href="https://pharm.example/viagra">comprar</a> texto'
 

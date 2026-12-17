@@ -110,18 +110,10 @@ class FanotifySource:
             code = ctypes.get_errno()
             raise OSError(code, f"fanotify_init: {os.strerror(code)} (¿CAP_SYS_ADMIN?)")
 
-        try:
-            mountinfo = Path("/proc/self/mountinfo").read_text(encoding="utf-8")
-        except OSError:
-            mountinfo = ""
-        targets: list[Path] = []
-        for path in paths:
-            if mountinfo:
-                targets.extend(mount_points_under(path, mountinfo))
-            else:
-                targets.append(Path(path).resolve())
+        self.paths = [Path(path) for path in paths]
+        self.mask = mask
         self.mounts: list[str] = []
-        for target in dict.fromkeys(targets):
+        for target in self._targets():
             result = self._libc.fanotify_mark(
                 self.fd, FAN_MARK_ADD | FAN_MARK_MOUNT, mask, AT_FDCWD, str(target).encode()
             )
@@ -131,6 +123,38 @@ class FanotifySource:
                 raise OSError(code, f"fanotify_mark({target}): {os.strerror(code)}")
             self.mounts.append(str(target))
         self.overflow = False
+
+    def _targets(self) -> list[Path]:
+        try:
+            mountinfo = Path("/proc/self/mountinfo").read_text(encoding="utf-8")
+        except OSError:
+            mountinfo = ""
+        targets: list[Path] = []
+        for path in self.paths:
+            if mountinfo:
+                targets.extend(mount_points_under(path, mountinfo))
+            else:
+                targets.append(Path(path).resolve())
+        return list(dict.fromkeys(targets))
+
+    def refresh_mounts(self) -> list[str]:
+        """Marca en caliente sitios montados después de arrancar el daemon."""
+        added: list[str] = []
+        for target in self._targets():
+            if str(target) in self.mounts:
+                continue
+            result = self._libc.fanotify_mark(
+                self.fd,
+                FAN_MARK_ADD | FAN_MARK_MOUNT,
+                self.mask,
+                AT_FDCWD,
+                str(target).encode(),
+            )
+            if result != 0:
+                continue
+            self.mounts.append(str(target))
+            added.append(str(target))
+        return added
 
     def read(self, timeout: float) -> list[str]:
         readable, _, _ = select.select([self.fd], [], [], timeout)

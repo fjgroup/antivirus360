@@ -15,9 +15,6 @@ from antivirus360.security import EnvelopeError, sign_envelope
 def _no_real_clamav(monkeypatch):
     """Los tests no deben invocar clamdscan del sistema."""
     monkeypatch.setattr(
-        "antivirus360.daemon.server.clamav_scan", lambda *args, **kwargs: (False, "")
-    )
-    monkeypatch.setattr(
         "antivirus360.daemon.server.clamav_scan_many", lambda *args, **kwargs: {}
     )
 
@@ -232,6 +229,16 @@ def test_uninstall_schedules_systemd_run(tmp_path: Path, monkeypatch) -> None:
         daemon.state.close()
 
 
+def test_uninstall_denied_even_for_panel_user(tmp_path: Path, monkeypatch) -> None:
+    daemon = _daemon(tmp_path)
+    monkeypatch.setattr(daemon, "_is_panel", lambda uid: True)
+    try:
+        response = daemon.dispatch({"cmd": "uninstall"}, peer_uid=12345)
+        assert response == {"ok": False, "error": "no autorizado"}
+    finally:
+        daemon.state.close()
+
+
 def test_clean_applies_ast_removal_and_clears_incident(tmp_path: Path, monkeypatch) -> None:
     target = _malicious_site_file(tmp_path)
     daemon = _daemon(tmp_path)
@@ -328,7 +335,8 @@ def test_compare_sites_records_run(tmp_path: Path, monkeypatch) -> None:
     (webroot / "evil.php").write_text("<?php system($_POST['cmd']);", encoding="utf-8")
     (webroot / "clean.php").write_text("<?php echo 1;", encoding="utf-8")
     monkeypatch.setattr(
-        "antivirus360.daemon.server.clamav_scan", lambda *args, **kwargs: (True, "Test FOUND")
+        "antivirus360.daemon.server.clamav_scan_many",
+        lambda paths, *args, **kwargs: {str(path): (True, "Test FOUND") for path in paths},
     )
     daemon = _daemon(tmp_path)
     try:

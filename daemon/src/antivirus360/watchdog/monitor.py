@@ -82,6 +82,8 @@ class Monitor:
         own_source = source is None
         event_source: EventSource = source or FanotifySource(self.roots)
         deadline = None if duration is None else self.clock() + duration
+        last_refresh = self.clock()
+        overflow_seen = False
         try:
             while True:
                 now = self.clock()
@@ -89,6 +91,13 @@ class Monitor:
                     break
                 if stop is not None and stop.is_set():
                     break
+                refresh = getattr(event_source, "refresh_mounts", None)
+                if refresh is not None and now - last_refresh >= 60:
+                    try:
+                        refresh()
+                    except OSError:
+                        pass
+                    last_refresh = now
                 for path in self.process_ready(now):
                     self.callback(path)
                 timeout = self.queue.next_timeout(now, default=0.5)
@@ -98,6 +107,10 @@ class Monitor:
                     # handle() ya vacía la cola de listos: hay que despacharlos.
                     for ready in self.handle(path):
                         self.callback(ready)
+                overflow = bool(getattr(event_source, "overflow", False))
+                if overflow and not overflow_seen:
+                    self.stats["overflow"] = self.stats.get("overflow", 0) + 1
+                overflow_seen = overflow
         finally:
             if own_source:
                 event_source.close()

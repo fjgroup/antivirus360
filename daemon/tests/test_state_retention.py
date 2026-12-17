@@ -87,7 +87,7 @@ def test_daemon_prune_command_is_admin_only_and_cleans_state(tmp_path: Path) -> 
 
         response = daemon.dispatch({"cmd": "prune"}, peer_uid=0)
         assert response["ok"]
-        assert response["data"] == {"comparisons": 1, "cache": 1}
+        assert response["data"] == {"comparisons": 1, "cache": 1, "vault": 0}
     finally:
         daemon.state.close()
 

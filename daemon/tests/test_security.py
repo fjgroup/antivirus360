@@ -58,6 +58,16 @@ def test_replayed_nonce_is_rejected() -> None:
         open_envelope(envelope, SECRET, replay, now=now)
 
 
+def test_replay_cache_purges_expired_nonces() -> None:
+    cache = ReplayCache()
+
+    assert cache.remember("nonce-1", now=1000)
+    assert not cache.remember("nonce-1", now=1001)
+    # Pasada la ventana, el nonce caducado se purga sin reconstruir el dict.
+    assert cache.remember("nonce-1", now=1000 + 601)
+    assert list(cache._seen) == ["nonce-1"]
+
+
 def test_legacy_request_without_envelope_is_rejected_when_signed() -> None:
     with pytest.raises(EnvelopeError, match="sobre de petición inválido"):
         open_envelope({"cmd": "ping"}, SECRET)

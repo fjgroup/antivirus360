@@ -14,6 +14,7 @@ import base64
 import hashlib
 import hmac
 import http.client
+import ipaddress
 import json
 import secrets
 import socket
@@ -61,6 +62,22 @@ def _b64decode(text: str) -> bytes:
     return base64.urlsafe_b64decode(text + padding)
 
 
+def _safe_redirect_target(target: str) -> str:
+    """Devuelve una ruta relativa segura o ``/``.
+
+    Rechaza esquemas/hosts, barras invertidas (los navegadores las normalizan
+    a ``//host``) y caracteres de control.
+    """
+    if not isinstance(target, str) or not target.startswith("/") or target.startswith("//"):
+        return "/"
+    if "\\" in target or any(ord(char) < 0x20 or ord(char) == 0x7F for char in target):
+        return "/"
+    parts = urlsplit(target)
+    if parts.scheme or parts.netloc:
+        return "/"
+    return target
+
+
 @dataclass
 class ShieldConfig:
     secret: str
@@ -75,9 +92,14 @@ class ShieldConfig:
     rate_window: float = 60.0
     cookie_secure: bool = False
     trust_proxy: bool = False
+    # Solo se confían las cabeceras reenviadas si el par TCP está en estas redes.
+    trusted_proxies: tuple[str, ...] = ("127.0.0.1", "::1")
     protected_paths: tuple[str, ...] = field(default_factory=lambda: DEFAULT_PROTECTED_PATHS)
     backend_timeout: float = 30.0
+    client_timeout: float = 30.0
+    max_connections: int = 256
     max_body_size: int = 1024 * 1024
+    max_response_bytes: int = 50 * 1024 * 1024
 
     def validate(self) -> None:
         if not self.secret:
@@ -90,6 +112,12 @@ class ShieldConfig:
             raise ShieldError("el límite de tasa debe ser positivo")
         if self.max_body_size < 1:
             raise ShieldError("el tamaño máximo del cuerpo debe ser positivo")
+        if self.max_connections < 1:
+            raise ShieldError("el máximo de conexiones debe ser positivo")
+        if self.client_timeout <= 0 or self.backend_timeout <= 0:
+            raise ShieldError("los timeouts deben ser positivos")
+        if self.max_response_bytes < 1:
+            raise ShieldError("el tamaño máximo de respuesta debe ser positivo")
 
 
 def _mac(secret: str, message: str) -> str:
@@ -192,10 +220,24 @@ class RateLimiter:
         self.window = window
         self._hits: dict[str, deque[float]] = {}
         self._lock = threading.Lock()
+        self._last_sweep = 0.0
+
+    def _sweep(self, now: float) -> None:
+        cutoff = now - self.window
+        stale = [ip for ip, bucket in self._hits.items() if not bucket or bucket[-1] < cutoff]
+        for ip in stale:
+            del self._hits[ip]
+
+    def tracked(self) -> int:
+        with self._lock:
+            return len(self._hits)
 
     def allow(self, ip: str, *, now: float | None = None) -> bool:
         current = now if now is not None else time.time()
         with self._lock:
+            if current - self._last_sweep > self.window:
+                self._sweep(current)
+                self._last_sweep = current
             bucket = self._hits.setdefault(ip, deque())
             while bucket and current - bucket[0] > self.window:
                 bucket.popleft()
@@ -334,6 +376,39 @@ def _html_escape(value: str) -> str:
     )
 
 
+class BoundedThreadingHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer con un tope de conexiones concurrentes."""
+
+    daemon_threads = True
+
+    def __init__(self, address: tuple[str, int], handler: type[BaseHTTPRequestHandler], max_workers: int) -> None:
+        super().__init__(address, handler)
+        self._slots = threading.BoundedSemaphore(max_workers)
+
+    def process_request(self, request: socket.socket, client_address: tuple[str, int]) -> None:
+        if not self._slots.acquire(blocking=False):
+            try:
+                request.sendall(
+                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+            except OSError:
+                pass
+            finally:
+                self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request: socket.socket, client_address: tuple[str, int]) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+
 class ShieldProxy:
     """Arranca el proxy HTTP en un hilo y permite cerrarlo limpiamente."""
 
@@ -342,8 +417,9 @@ class ShieldProxy:
         self.config = config
         self.limiter = RateLimiter(config.rate_limit, config.rate_window)
         handler = self._make_handler()
-        self.server = ThreadingHTTPServer((config.listen_host, config.listen_port), handler)
-        self.server.daemon_threads = True
+        self.server = BoundedThreadingHTTPServer(
+            (config.listen_host, config.listen_port), handler, config.max_connections
+        )
         self.server.shield = self  # type: ignore[attr-defined]
         self._thread: threading.Thread | None = None
 
@@ -372,6 +448,13 @@ class ShieldProxy:
             def log_message(self, fmt: str, *args: object) -> None:  # noqa: A003
                 return
 
+            def setup(self) -> None:
+                super().setup()
+                try:
+                    self.connection.settimeout(shield.config.client_timeout)
+                except OSError:
+                    pass
+
             def do_GET(self) -> None:  # noqa: N802
                 self._handle()
 
@@ -393,14 +476,28 @@ class ShieldProxy:
             def do_OPTIONS(self) -> None:  # noqa: N802
                 self._handle()
 
+            def _trusted_proxy(self, address: str) -> bool:
+                try:
+                    parsed = ipaddress.ip_address(address)
+                except ValueError:
+                    return False
+                for entry in shield.config.trusted_proxies:
+                    try:
+                        if parsed in ipaddress.ip_network(entry, strict=False):
+                            return True
+                    except ValueError:
+                        continue
+                return False
+
             def _client_ip(self) -> str:
                 config = shield.config
-                if config.trust_proxy:
+                peer = str(self.client_address[0])
+                if config.trust_proxy and self._trusted_proxy(peer):
                     forwarded = self.headers.get("CF-Connecting-IP") or self.headers.get("X-Forwarded-For", "")
                     candidate = forwarded.split(",")[0].strip()
                     if candidate:
                         return candidate
-                return str(self.client_address[0])
+                return peer
 
             def _cookies(self) -> dict[str, str]:
                 jar: dict[str, str] = {}
@@ -517,9 +614,7 @@ class ShieldProxy:
                 params = parse_qs(query, keep_blank_values=True)
                 token = (params.get("c") or [""])[0]
                 solution = (params.get("n") or [""])[0]
-                next_target = (params.get("next") or ["/"])[0]
-                if not next_target.startswith("/") or next_target.startswith("//"):
-                    next_target = "/"
+                next_target = _safe_redirect_target((params.get("next") or ["/"])[0])
                 try:
                     _ts, nonce = parse_challenge(config.secret, token, ttl=config.challenge_ttl)
                 except ShieldError:
@@ -586,7 +681,14 @@ class ShieldProxy:
                 try:
                     connection.request(self.command, target, body=body or None, headers=headers)
                     response = connection.getresponse()
-                    payload = response.read()
+                    payload = response.read(config.max_response_bytes + 1)
+                    if len(payload) > config.max_response_bytes:
+                        self._respond(
+                            502,
+                            b"WebShield: respuesta del origen demasiado grande.",
+                            [("Content-Type", "text/plain; charset=utf-8"), ("Cache-Control", "no-store")],
+                        )
+                        return
                     response_headers = response.getheaders()
                 except (OSError, http.client.HTTPException):
                     connection.close()

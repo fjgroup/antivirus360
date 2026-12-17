@@ -1,0 +1,33 @@
+name: Pruebas
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          tools: composer
+      - name: Instalar dependencias Python
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e "daemon[dev]" "yara-python>=4.3"
+      - name: Instalar worker PHP
+        working-directory: php-ast-worker
+        run: composer install --no-interaction --no-progress
+      - name: Ejecutar la suite
+        run: pytest -q daemon/tests
+        env:
+          PYTHONPATH: daemon/src

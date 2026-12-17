@@ -170,6 +170,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="días que se conservan las comparaciones A360 vs ClamAV (0 = sin límite)",
     )
     daemon_run.add_argument(
+        "--vault-retention-days",
+        type=int,
+        default=90,
+        help="días que se conservan snapshots del Vault ya restaurados/aplicados (0 = sin límite)",
+    )
+    daemon_run.add_argument(
         "--secret-file",
         type=Path,
         default=Path("/etc/antivirus360/panel.secret"),
@@ -245,6 +251,24 @@ def build_parser() -> argparse.ArgumentParser:
         "--trust-proxy",
         action="store_true",
         help="usar CF-Connecting-IP/X-Forwarded-For como IP del cliente",
+    )
+    shield.add_argument(
+        "--trusted-proxy",
+        action="append",
+        metavar="CIDR",
+        help="red de proxies de confianza para --trust-proxy (repetible; por defecto loopback)",
+    )
+    shield.add_argument(
+        "--max-connections", type=int, default=256, help="conexiones concurrentes máximas"
+    )
+    shield.add_argument(
+        "--client-timeout", type=float, default=30.0, help="timeout de lectura del cliente (segundos)"
+    )
+    shield.add_argument(
+        "--max-response-bytes",
+        type=int,
+        default=50 * 1024 * 1024,
+        help="tamaño máximo de respuesta del backend",
     )
 
     simulate = sub.add_parser(
@@ -446,6 +470,9 @@ def _config_from_args(args: argparse.Namespace, require_paths: bool) -> ScannerC
     php_worker = getattr(args, "php_worker", None)
     if php_worker:
         config.php_worker = php_worker
+    php_workers = getattr(args, "php_workers", None)
+    if php_workers:
+        config.php_workers = max(1, int(php_workers))
     php_binary = getattr(args, "php_binary", None)
     if php_binary:
         config.php_binary = php_binary
@@ -537,6 +564,9 @@ def _add_engine_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--php-worker", type=Path, help="ruta a php-ast-worker/bin/worker.php")
     parser.add_argument("--php-binary", help="binario PHP (por defecto php)")
     parser.add_argument("--php-timeout", type=float, metavar="SEG", help="timeout del worker PHP")
+    parser.add_argument(
+        "--php-workers", type=int, metavar="N", help="workers PHP AST en paralelo (por defecto 1)"
+    )
     parser.add_argument("--rules-dir", type=Path, help="directorio de reglas YARA")
     parser.add_argument(
         "--min-severity",
@@ -943,6 +973,7 @@ def _run_daemon(args: argparse.Namespace) -> int:
         watch_debounce=args.watch_debounce,
         watch_remediate=args.watch_remediate,
         retention_days=args.retention_days,
+        vault_retention_days=args.vault_retention_days,
         secret_file=args.secret_file,
         notify_file=args.notify_file,
     )
@@ -1073,6 +1104,10 @@ def _run_webshield(args: argparse.Namespace) -> int:
             rate_window=args.rate_window,
             cookie_secure=args.cookie_secure,
             trust_proxy=args.trust_proxy,
+            trusted_proxies=tuple(args.trusted_proxy or ("127.0.0.1", "::1")),
+            max_connections=args.max_connections,
+            client_timeout=args.client_timeout,
+            max_response_bytes=args.max_response_bytes,
         )
         run_proxy(config)
     except (ShieldError, OSError, ValueError) as exc:

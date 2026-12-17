@@ -7,6 +7,7 @@ import gzip
 import hashlib
 import json
 import os
+import stat as stat_module
 import tempfile
 import time
 import uuid
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from . import __version__
+from .paths import resolve_within
 
 DEFAULT_VAULT = Path("/var/lib/antivirus360/vault")
 
@@ -32,8 +34,16 @@ class VaultEntry:
 
 
 class Vault:
-    def __init__(self, root: str | Path = DEFAULT_VAULT) -> None:
+    def __init__(self, root: str | Path = DEFAULT_VAULT, safe_root: str | Path | None = None) -> None:
         self.root = Path(root)
+        # Cuando se define, todas las operaciones que escriben o borran en el
+        # árbol del cliente deben caer dentro de esta raíz sin symlinks.
+        self.safe_root = Path(safe_root) if safe_root is not None else None
+
+    def _checked_target(self, path: Path) -> Path:
+        if self.safe_root is None:
+            return path
+        return resolve_within(path, self.safe_root)
 
     # -- write -------------------------------------------------------------
     def store(
@@ -189,7 +199,7 @@ class Vault:
         metadata = entry.metadata
         if metadata.get("kind") == "blob":
             raise VaultError("este incidente es un snapshot de datos (BD), no un archivo restaurable")
-        target = Path(str(metadata["path"]))
+        target = self._checked_target(Path(str(metadata["path"])))
         if expected_path is not None and target != Path(expected_path).resolve():
             raise VaultError(f"el incidente pertenece a {target}, no a {expected_path}")
 
@@ -203,6 +213,7 @@ class Vault:
             mode=int(metadata.get("mode", 0o644)),
             uid=metadata.get("uid"),
             gid=metadata.get("gid"),
+            safe_root=self.safe_root,
         )
         metadata = dict(metadata)
         metadata["restored_at"] = _now()
@@ -222,9 +233,8 @@ class Vault:
 
         The copy stays restorable with :meth:`restore` (same path, owner and mode).
         """
-        target = Path(path)
-        stat = target.stat()
-        original = target.read_bytes()
+        target = self._checked_target(Path(path))
+        stat, original = _read_nofollow(target)
         digest = hashlib.sha256(original).hexdigest()
         if expected_sha256 and digest != expected_sha256:
             raise VaultError(
@@ -241,20 +251,31 @@ class Vault:
             diff=f"archivo puesto en cuarentena y eliminado del sitio: {target}\n",
             logical_path=logical_path,
         )
-        target.unlink()
+        _unlink_nofollow(target, self.safe_root)
         metadata = dict(entry.metadata)
         metadata["applied_at"] = _now()
         metadata["quarantined"] = True
         _write_metadata(entry.directory, metadata)
         return VaultEntry(entry.incident_id, entry.site, entry.directory, metadata)
 
-    def prune(self, days: int = 30) -> int:
+    def prune(self, days: int = 30, *, require_resolved: bool = False) -> int:
+        """Elimina snapshots más antiguos que ``days``.
+
+        Con ``require_resolved`` solo se purgan los ya restaurados o aplicados:
+        un original pendiente de rollback nunca se borra por antigüedad.
+        """
         if days < 0 or not self.root.is_dir():
             return 0
         cutoff = time.time() - days * 86400
         removed = 0
         for entry in self.list():
             try:
+                if require_resolved and not (
+                    entry.metadata.get("restored_at")
+                    or entry.metadata.get("applied_at")
+                    or entry.metadata.get("quarantined")
+                ):
+                    continue
                 if entry.directory.stat().st_mtime < cutoff:
                     _rmtree(entry.directory)
                     removed += 1
@@ -290,9 +311,8 @@ def apply_removal(
     logical_path: str = "",
     expected_sha256: str | None = None,
 ) -> VaultEntry:
-    target = Path(path)
-    stat = target.stat()
-    original = target.read_bytes()
+    target = vault._checked_target(Path(path))
+    stat, original = _read_nofollow(target)
     digest = hashlib.sha256(original).hexdigest()
     if expected_sha256 and digest != expected_sha256:
         raise VaultError("el archivo cambió desde el escaneo; se aborta para no limpiar contenido equivocado")
@@ -316,6 +336,7 @@ def apply_removal(
         mode=stat.st_mode & 0o7777,
         uid=stat.st_uid,
         gid=stat.st_gid,
+        safe_root=vault.safe_root,
     )
     # mtime changes so OPcache (validate_timestamps=On) picks the new content up.
     try:
@@ -330,6 +351,98 @@ def apply_removal(
 # ---------------------------------------------------------------------------
 
 
+def _open_parent_nofollow(target: Path, root: Path) -> tuple[int, str]:
+    """Abre el directorio padre con una cadena openat(O_NOFOLLOW) desde root."""
+    root = Path(root).resolve(strict=False)
+    target = Path(os.path.abspath(target))
+    try:
+        relative = target.relative_to(root)
+    except ValueError as exc:
+        raise VaultError(f"{target} queda fuera de {root}") from exc
+    if not relative.parts:
+        raise VaultError(f"destino inválido: {target}")
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in relative.parts[:-1]:
+            next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+    except OSError:
+        os.close(fd)
+        raise
+    return fd, relative.parts[-1]
+
+
+def _read_nofollow(target: Path) -> tuple[os.stat_result, bytes]:
+    """Lee el archivo sin seguir symlinks y devuelve (stat, contenido)."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(target, flags)
+    try:
+        stat = os.fstat(fd)
+        if not stat_module.S_ISREG(stat.st_mode):
+            raise VaultError(f"no es un archivo regular: {target}")
+        with os.fdopen(os.dup(fd), "rb") as handle:
+            return stat, handle.read()
+    finally:
+        os.close(fd)
+
+
+def _unlink_nofollow(target: Path, safe_root: Path | None) -> None:
+    if safe_root is not None and os.name == "posix" and hasattr(os, "O_NOFOLLOW"):
+        parent_fd, name = _open_parent_nofollow(target, safe_root)
+        try:
+            os.unlink(name, dir_fd=parent_fd)
+        finally:
+            os.close(parent_fd)
+        return
+    target.unlink()
+
+
+def _atomic_write_at(
+    target: Path,
+    data: bytes,
+    *,
+    mode: int | None,
+    uid: int | None,
+    gid: int | None,
+    safe_root: Path,
+) -> None:
+    parent_fd, name = _open_parent_nofollow(target, safe_root)
+    tmp_name = f".{name}.{uuid.uuid4().hex}"
+    fd = -1
+    try:
+        fd = os.open(
+            tmp_name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o600,
+            dir_fd=parent_fd,
+        )
+        with os.fdopen(fd, "wb", closefd=False) as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(fd)
+        if uid is not None:
+            os.fchown(fd, uid, gid if gid is not None else -1)
+        if mode is not None:
+            os.fchmod(fd, mode)
+        os.close(fd)
+        fd = -1
+        os.rename(tmp_name, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        tmp_name = ""
+        os.fsync(parent_fd)
+    except OSError as exc:
+        raise OSError(f"no se pudo escribir de forma segura {target}: {exc}") from exc
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        if tmp_name:
+            try:
+                os.unlink(tmp_name, dir_fd=parent_fd)
+            except OSError:
+                pass
+        os.close(parent_fd)
+
+
 def atomic_write(
     path: str | Path,
     data: bytes,
@@ -337,8 +450,14 @@ def atomic_write(
     mode: int | None = None,
     uid: int | None = None,
     gid: int | None = None,
+    safe_root: str | Path | None = None,
 ) -> None:
     target = Path(path)
+    if safe_root is not None and os.name == "posix" and hasattr(os, "O_NOFOLLOW"):
+        _atomic_write_at(
+            target, data, mode=mode, uid=uid, gid=gid, safe_root=Path(safe_root)
+        )
+        return
     fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
     tmp = Path(tmp_name)
     try:

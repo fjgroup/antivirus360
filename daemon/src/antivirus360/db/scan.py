@@ -82,6 +82,16 @@ _RULES: tuple[tuple[str, re.Pattern[str], Severity, bool], ...] = (
         Severity.HIGH,
         True,
     ),
+    (
+        # Skimmer moderno: decodifica con atob y luego inyecta un <script>.
+        "A360-DB-JS-SKIM-ATOB",
+        re.compile(
+            r"(?=[\s\S]*\batob\s*\()(?=[\s\S]*(?:document\.write|createElement\s*\(\s*['\"]script))[\s\S]*",
+            re.IGNORECASE,
+        ),
+        Severity.HIGH,
+        False,
+    ),
     ("A360-DB-EVAL-BASE64", re.compile(r"eval\s*\(\s*base64_decode", re.IGNORECASE), Severity.CRITICAL, False),
     (
         "A360-DB-PHP-INPUT",

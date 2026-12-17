@@ -47,6 +47,41 @@ def test_scan_is_read_only_and_classifies_fixtures(fixtures_dir: Path) -> None:
     json.dumps(report.to_dict())
 
 
+def test_scan_reuses_clean_file_cache(tmp_path: Path, monkeypatch) -> None:
+    from antivirus360.scanner import engine as engine_module
+
+    target = tmp_path / "clean.php"
+    target.write_text("<?php echo 'hola';\n", encoding="utf-8")
+
+    class Cache:
+        def __init__(self) -> None:
+            self.entries: dict[tuple[str, str, str], dict[str, object]] = {}
+
+        def get_cached(self, path: str, sha256: str, rules_version: str):
+            return self.entries.get((path, sha256, rules_version))
+
+        def put_cache(self, path, sha256, size, mtime_ns, rules_version, verdict, findings):
+            self.entries[(path, sha256, rules_version)] = {
+                "verdict": verdict,
+                "findings": findings,
+            }
+
+    cache = Cache()
+    with Scanner(ScannerConfig(enable_yara=False, enable_php_ast=False)) as scanner:
+        scanner.cache = cache
+        first = scanner.scan(target)
+        assert first.findings_count == 0
+        assert cache.entries
+
+        def must_not_rescan(*args, **kwargs):
+            raise AssertionError("un archivo limpio cacheado no debe reanalizarse")
+
+        monkeypatch.setattr(engine_module, "scan_text", must_not_rescan)
+        second = scanner.scan(target)
+        assert second.findings_count == 0
+        assert second.results[0].sha256 == first.results[0].sha256
+
+
 def test_min_severity_filters_findings(fixtures_dir: Path) -> None:
     from antivirus360.models import Severity
 

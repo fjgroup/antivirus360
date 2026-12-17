@@ -62,17 +62,33 @@ class PymysqlDatabase:
     ) -> Iterator[dict[str, Any]]:
         selected = ", ".join(_q(column) for column in columns)
         order = ", ".join(_q(column) for column in key_columns)
+        keyset = bool(key_columns) and all(column in columns for column in key_columns)
+        last: list[Any] | None = None
         offset = 0
         while True:
-            query = f"SELECT {selected} FROM {_q(table)} ORDER BY {order} LIMIT %s OFFSET %s"
+            if keyset and last is not None:
+                # Paginación por cursor: evita el coste O(N²) de OFFSET en
+                # tablas grandes (wp_posts, wp_postmeta, wp_options).
+                where = (
+                    "(" + ", ".join(_q(column) for column in key_columns) + ") > ("
+                    + ", ".join(["%s"] * len(key_columns)) + ")"
+                )
+                query = f"SELECT {selected} FROM {_q(table)} WHERE {where} ORDER BY {order} LIMIT %s"
+                params: tuple[Any, ...] = (*last, batch)
+            else:
+                query = f"SELECT {selected} FROM {_q(table)} ORDER BY {order} LIMIT %s"
+                params = (batch,)
             with self.connection.cursor() as cursor:
-                cursor.execute(query, (batch, offset))
+                cursor.execute(query, params)
                 rows = cursor.fetchall()
             for row in rows:
                 yield row
             if len(rows) < batch:
                 break
-            offset += batch
+            if keyset:
+                last = [rows[-1][column] for column in key_columns]
+            else:
+                offset += batch
 
     def fetch_row(
         self, table: str, keys: dict[str, Any], columns: list[str]

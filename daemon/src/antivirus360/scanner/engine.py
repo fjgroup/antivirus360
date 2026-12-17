@@ -5,14 +5,15 @@ import hashlib
 import os
 import time
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Any, Callable, Iterator
 
+from .. import __version__
 from ..config import ScannerConfig
 from ..models import FileResult, Finding, Remediation, ScanReport, Severity, utcnow
 from ..paths import SitePathResolver
 from .filters import FileFilter
 from .heuristics import scan_text
-from .php_ast import PhpAstWorker, PhpWorkerError
+from .php_ast import PhpAstPool, PhpAstWorker, PhpWorkerError
 from .yara_engine import YaraEngine
 
 ProgressCallback = Callable[[str], None]
@@ -28,17 +29,48 @@ class Scanner:
         self.yara: YaraEngine | None = None
         if self.config.enable_yara:
             self.yara = YaraEngine(self.config.rules_dir or default_rules_dir())
-        self._php: PhpAstWorker | None = None
+        self._php: PhpAstWorker | PhpAstPool | None = None
         self._php_error: str | None = None
         if self.config.enable_php_ast:
             if self.config.php_worker is None:
                 self._php_error = "no se configuró php_worker"
+            elif self.config.php_workers > 1:
+                self._php = PhpAstPool(
+                    self.config.php_worker,
+                    size=self.config.php_workers,
+                    php_binary=self.config.php_binary,
+                    timeout=self.config.php_timeout,
+                )
             else:
                 self._php = PhpAstWorker(
                     self.config.php_worker,
                     php_binary=self.config.php_binary,
                     timeout=self.config.php_timeout,
                 )
+        # Caché opcional (StateStore): permite saltar archivos limpios ya
+        # analizados con la misma versión de reglas y configuración.
+        self.cache: Any | None = None
+        self.rules_version = self._compute_rules_version()
+
+    def _compute_rules_version(self) -> str:
+        digest = hashlib.sha256()
+        digest.update(__version__.encode("utf-8"))
+        digest.update(b"php_ast=" + (b"1" if self._php is not None else b"0"))
+        digest.update(f"min_severity={self.config.min_severity}".encode("utf-8"))
+        digest.update(b"follow_symlinks=" + (b"1" if self.config.follow_symlinks else b"0"))
+        rules_dir = self.config.rules_dir or default_rules_dir()
+        if rules_dir is not None and Path(rules_dir).is_dir():
+            for rule_file in sorted(Path(rules_dir).rglob("*")):
+                if not rule_file.is_file():
+                    continue
+                digest.update(rule_file.name.encode("utf-8"))
+                try:
+                    digest.update(rule_file.read_bytes())
+                except OSError:
+                    pass
+        for value in sorted(self.config.hash_blacklist):
+            digest.update(value.encode("ascii"))
+        return digest.hexdigest()[:16]
 
     # -- lifecycle ---------------------------------------------------------
     def __enter__(self) -> "Scanner":
@@ -134,7 +166,8 @@ class Scanner:
     def _scan_file(self, path: Path, kind: str) -> FileResult:
         resolved = self.resolver.resolve(path)
         try:
-            size = path.stat().st_size
+            stat = path.stat()
+            size = stat.st_size
             with path.open("rb") as handle:
                 data = handle.read(self.config.max_file_size + 1)
         except OSError as exc:
@@ -148,6 +181,19 @@ class Scanner:
             )
 
         digest = hashlib.sha256(data).hexdigest()
+        if self.cache is not None:
+            cached = self.cache.get_cached(str(path), digest, self.rules_version)
+            if cached is not None and cached.get("verdict") == "clean":
+                return FileResult(
+                    path=str(path),
+                    logical_path=resolved.logical,
+                    size=size,
+                    sha256=digest,
+                    kind=kind,
+                    findings=[],
+                    ast=None,
+                    recommended_action=_recommended_action([], None, kind),
+                )
         findings: list[Finding] = []
         ast: dict[str, object] | None = None
 
@@ -179,6 +225,20 @@ class Scanner:
                 for finding in findings
                 if finding.severity.rank >= self.config.min_severity.rank
             ]
+        if self.cache is not None:
+            verdict = "clean" if not findings else "infected"
+            try:
+                self.cache.put_cache(
+                    str(path),
+                    digest,
+                    size,
+                    stat.st_mtime_ns,
+                    self.rules_version,
+                    verdict,
+                    len(findings),
+                )
+            except (AttributeError, TypeError, ValueError):
+                pass
         return FileResult(
             path=str(path),
             logical_path=resolved.logical,
@@ -193,6 +253,8 @@ class Scanner:
     # -- traversal ---------------------------------------------------------
     def _iter_files(self, root: Path) -> Iterator[Path]:
         if root.is_file():
+            if root.is_symlink() and not self.config.follow_symlinks:
+                return
             yield root
             return
         if not root.is_dir():

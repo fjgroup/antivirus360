@@ -46,6 +46,25 @@ def test_pow_solve_and_verify() -> None:
     assert not verify_pow("abc", "", 2)
 
 
+def test_redirect_target_rejects_unsafe_paths() -> None:
+    from antivirus360.webshield import _safe_redirect_target
+
+    assert _safe_redirect_target("/wp-admin/") == "/wp-admin/"
+    assert _safe_redirect_target("/\\evil.example") == "/"
+    assert _safe_redirect_target("//evil.example") == "/"
+    assert _safe_redirect_target("https://evil.example") == "/"
+    assert _safe_redirect_target("/ok\r\nSet-Cookie: x") == "/"
+
+
+def test_rate_limiter_prunes_stale_ips() -> None:
+    limiter = RateLimiter(limit=1, window=10)
+
+    assert limiter.allow("192.0.2.1", now=0)
+    assert limiter.tracked() == 1
+    assert limiter.allow("192.0.2.2", now=11)
+    assert limiter.tracked() == 1
+
+
 def test_cookie_bound_to_ip_and_expiry() -> None:
     value = make_cookie(SECRET, ip="203.0.113.5", ttl=60, now=1000)
     assert cookie_is_valid(SECRET, value, ip="203.0.113.5", now=1050)

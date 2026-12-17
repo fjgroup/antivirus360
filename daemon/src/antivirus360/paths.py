@@ -1,11 +1,36 @@
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
 
 _SITE_RE = re.compile(r"^site\d+$")
 _LAYERS = ("shadow", "fst")
+
+
+def resolve_within(path: str | Path, root: str | Path) -> Path:
+    """Resuelve ``path`` y exige que quede dentro de ``root`` sin symlinks.
+
+    Comprueba que el destino real no escape de ``root`` y que ningún
+    componente del camino resuelto sea un enlace simbólico. La escritura
+    atómica final vuelve a abrir el directorio padre con ``O_NOFOLLOW`` para
+    cerrar la ventana TOCTOU entre esta validación y el rename.
+    """
+    base = Path(root).resolve(strict=False)
+    candidate = Path(path).resolve(strict=False)
+    try:
+        relative = candidate.relative_to(base)
+    except ValueError as exc:
+        raise ValueError(f"{path} queda fuera de {root}") from exc
+    current = base
+    for part in relative.parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"componente symlink no permitido: {current}")
+        if not current.exists():
+            break
+    return candidate
 
 
 @dataclass(frozen=True)

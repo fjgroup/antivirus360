@@ -141,13 +141,9 @@ También desde el repositorio: `sudo ./deploy/uninstall.sh [--yes] [--purge]`.
 
 La desinstalación elimina el servicio `antivirus360d`, el chequeo de Monit, los comandos `a360*`, la app y el módulo del panel (y sus cachés), sin tocar el checkout del repositorio.
 
-### Desde el panel (solo administrador)
+### Desde el panel
 
-1. Entra como administrador y abre **Antivirus360**.
-2. En la tarjeta **Desinstalar Antivirus360**, confirma y pulsa **Desinstalar**.
-3. La petición pasa por el daemon (que corre como `root`); el panel y el daemon desaparecen unos segundos después y los datos se conservan.
-
-Para borrar también los datos tras usarlo: `sudo a360 uninstall --yes --purge`.
+El panel muestra la tarjeta **Desinstalar Antivirus360** solo como aviso: por seguridad, la desinstalación se ejecuta únicamente desde la consola como `root`, ya que afecta a todo el servidor. Para borrar también los datos: `sudo a360 uninstall --yes --purge`.
 
 ---
 
@@ -176,7 +172,7 @@ Para borrar también los datos tras usarlo: `sudo a360 uninstall --yes --purge`.
 
 ## Estado del proyecto
 
-**Versión 1, en desarrollo activo.** Es funcional y está validada de punta a punta en un laboratorio con ApisCP 8 (Rocky Linux 9.8, PHP 8.4, Python 3.9) y MariaDB 11.4: instalación, panel, escaneo, limpieza quirúrgica, Vault/rollback, comparador con ClamAV, timers, desinstalación y reinstalación. Calidad: **173 pruebas automatizadas** (1 omitida por depender de binarios locales); el daemon consume ~29–38 MB RSS en la VM.
+**Versión 1, en desarrollo activo** (paquete Python `0.1.0`). Es funcional y está validada de punta a punta en un laboratorio con ApisCP 8 (Rocky Linux 9.8, PHP 8.4, Python 3.9) y MariaDB 11.4: instalación, panel, escaneo, limpieza quirúrgica, Vault/rollback, comparador con ClamAV, timers, desinstalación y reinstalación. La auditoría de código de diciembre de 2026 (lotes A–D) está cerrada. Calidad: **220 pruebas automatizadas** (las pocas omitidas fuera de Linux comprueban permisos y symlinks POSIX); el daemon consume ~29–38 MB RSS en la VM.
 
 **Qué está implementado:** motor de escaneo (YARA ampliado con webshells PHP, skimmers JS, mineros y `.htaccess`, heurísticas, AST PHP), Vault con rollback de archivos y de filas de BD, checksums de CMS, limpieza de bases de datos, daemon con socket Unix, watchdog `fanotify` y firmas HMAC, avisos por correo al administrador, WAF/Virtual Patching y reglas de Snuffleupagus/Fail2ban listas en el repositorio, WebShield Nivel A (Fail2ban) y Nivel B (proxy con desafío JS opt-in), panel de administrador y clientes, timers automáticos y licencia MIT.
 
@@ -185,7 +181,7 @@ Para borrar también los datos tras usarlo: `sudo a360 uninstall --yes --purge`.
 - **Ciclo final desde cero en el laboratorio:** las últimas mejoras (avisos por correo, HMAC, rollback de filas de BD, WebShield Nivel B y reglas YARA) ya están desplegadas y probadas en la VM; falta repetir el ciclo completo instalar → verificar → desinstalar sin residuos → reinstalar cuando se cierre el desarrollo.
 - **Validación en un VPS de producción real:** hasta ahora solo se ha probado en el laboratorio; falta desplegarlo y observarlo en un servidor real durante algunas semanas.
 - **Notificaciones externas vía Argos:** los avisos por correo salen por el MTA local del servidor; para canales externos (ntfy, Pushover, Slack, etc.) sigue haciendo falta configurar `/root/.argos.conf`. Sin eso, Argos no envía alertas externas.
-- **Instalación automática de capas opt-in:** las reglas de ModSecurity, Fail2ban y Snuffleupagus están en el repositorio, pero el instalador no las aplica ni compila Snuffleupagus (requiere compilar la extensión Zend por versión de PHP). Las opciones agresivas de Snuffleupagus (`unserialize_hmac`, `readonly_exec`, `global_strict`, bloqueo de `eval`) quedan comentadas y opt-in; nada se desactiva automáticamente.
+- **Compilación automática de Snuffleupagus:** el instalador ya despliega de forma idempotente las reglas de ModSecurity, el filtro/jail de Fail2ban y la configuración de Snuffleupagus cuando esos paquetes están presentes, pero no compila la extensión Zend (requiere compilarla por versión de PHP). Las opciones agresivas de Snuffleupagus (`unserialize_hmac`, `readonly_exec`, `global_strict`, bloqueo de `eval`) quedan comentadas y opt-in; nada se desactiva automáticamente.
 - **WebShield Nivel B en producción:** el proxy funciona como servicio aparte; falta conectarlo delante de Apache/TLS en un servidor real y ajustar umbrales de tasa por sitio.
 - **Correo con SMTP autenticado externo:** hoy se usa el MTA local (`127.0.0.1:25` o `sendmail`); no hay configuración de credenciales SMTP remotas.
 - **Reglas YARA comunitarias:** el flujo de PR con compuerta de calidad (`a360 rules-check` + CI) existe y el conjunto se amplió; sigue abierto a más familias y variantes revisadas por PR.

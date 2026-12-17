@@ -30,6 +30,7 @@ class ScannerConfig:
     php_binary: str = "php"
     php_worker: Path | None = None
     php_timeout: float = 30.0
+    php_workers: int = 1
     rules_dir: Path | None = None
     min_severity: Severity = Severity.INFO
     excluded_dirs: tuple[str, ...] = DEFAULT_EXCLUDED_DIRS

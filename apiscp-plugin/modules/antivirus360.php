@@ -40,7 +40,6 @@ class Antivirus360_Module extends Module_Skeleton
         'notify_settings' => PRIVILEGE_ADMIN,
         'notify_save' => PRIVILEGE_ADMIN,
         'notify_test' => PRIVILEGE_ADMIN,
-        'uninstall' => PRIVILEGE_ADMIN,
     ];
 
     /**
@@ -309,25 +308,6 @@ class Antivirus360_Module extends Module_Skeleton
     public function unlearn_hash(int $id): array|false
     {
         return $this->daemon('unlearn_hash', ['id' => $id]);
-    }
-
-    /**
-     * Programa la desinstalación completa del producto (solo administrador).
-     *
-     * Se ejecuta unos segundos después para que esta petición termine antes de
-     * retirar la app del panel. Los datos (Vault/incidentes) se conservan.
-     */
-    public function uninstall(): bool
-    {
-        $result = $this->daemon('uninstall');
-        if (!is_array($result) || isset($result['error'])) {
-            return error(
-                'no se pudo programar la desinstalación: %s',
-                is_array($result) ? ($result['error'] ?? 'error desconocido') : 'daemon no disponible'
-            );
-        }
-        info('Desinstalación programada: el panel y el daemon se retirarán en unos segundos.');
-        return true;
     }
 
     /**

@@ -47,6 +47,45 @@ def test_store_and_restore_roundtrip(tmp_path: Path) -> None:
     assert vault.load(entry.incident_id).metadata["restored_at"]
 
 
+def test_restore_rejects_target_outside_safe_root(tmp_path: Path) -> None:
+    virtual = tmp_path / "virtual"
+    (virtual / "site1" / "fst").mkdir(parents=True)
+    outside = tmp_path / "outside.php"
+    outside.write_bytes(b"<?php echo 'fuera';\n")
+    vault = Vault(tmp_path / "vault", safe_root=virtual)
+    entry = vault.store(
+        path=outside,
+        original=outside.read_bytes(),
+        proposed=None,
+        stat=outside.stat(),
+    )
+
+    with pytest.raises(ValueError, match="fuera de"):
+        vault.restore(entry.incident_id)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlinks POSIX")
+def test_restore_rejects_symlink_parent(tmp_path: Path) -> None:
+    virtual = tmp_path / "virtual"
+    site_root = virtual / "site1" / "fst"
+    site_root.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (site_root / "link").symlink_to(outside)
+    target = site_root / "link" / "evil.php"
+    target.write_bytes(b"<?php echo 1;\n")
+    vault = Vault(tmp_path / "vault", safe_root=virtual)
+    entry = vault.store(
+        path=target,
+        original=target.read_bytes(),
+        proposed=None,
+        stat=target.stat(),
+    )
+
+    with pytest.raises(ValueError, match="fuera de|symlink"):
+        vault.restore(entry.incident_id)
+
+
 def test_apply_removal_writes_and_can_rollback(tmp_path: Path) -> None:
     content = b"<?php\nfunction ok() {}\neval(base64_decode('x'));\n"
     target = tmp_path / "functions.php"

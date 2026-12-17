@@ -15,4 +15,3 @@ Route::post('learn', 'Page@learn');
 Route::post('unlearn', 'Page@unlearn');
 Route::post('notify-settings', 'Page@notifySettings');
 Route::post('notify-test', 'Page@notifyTest');
-Route::post('uninstall', 'Page@uninstall');

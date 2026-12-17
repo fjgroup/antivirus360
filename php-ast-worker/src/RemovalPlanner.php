@@ -149,7 +149,7 @@ final class RemovalPlanner
             }
             $output = [];
             $status = 0;
-            exec(escapeshellarg(PHP_BINARY) . ' -l ' . escapeshellarg($tmp) . ' 2>&1', $output, $status);
+            exec(escapeshellarg(PHP_BINARY) . ' -n -l ' . escapeshellarg($tmp) . ' 2>&1', $output, $status);
             return [
                 'ok' => $status === 0,
                 'output' => implode("\n", array_slice($output, 0, 5)),

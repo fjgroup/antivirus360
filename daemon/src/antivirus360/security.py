@@ -8,6 +8,7 @@ import json
 import os
 import secrets
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -54,15 +55,26 @@ def sign_envelope(
 
 
 class ReplayCache:
+    """Nonces recientes con expiración amortizada O(1).
+
+    ``_order`` guarda los nonces por orden de llegada para purgar solo los
+    caducados del frente, sin reconstruir el diccionario en cada petición.
+    """
+
     def __init__(self) -> None:
         self._seen: dict[str, float] = {}
+        self._order: deque[tuple[float, str]] = deque()
 
     def remember(self, nonce: str, now: float, window: int = MAX_SKEW * 2) -> bool:
         cutoff = now - window
-        self._seen = {key: value for key, value in self._seen.items() if value >= cutoff}
+        while self._order and self._order[0][0] < cutoff:
+            timestamp, expired = self._order.popleft()
+            if self._seen.get(expired) == timestamp:
+                del self._seen[expired]
         if nonce in self._seen:
             return False
         self._seen[nonce] = now
+        self._order.append((now, nonce))
         return True
 
 

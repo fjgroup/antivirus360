@@ -19,7 +19,6 @@ from pathlib import Path
 from typing import Any
 
 from .. import __version__
-from ..compare import _clamav_scan as clamav_scan
 from ..compare import _clamav_scan_many as clamav_scan_many
 from ..core import StateStore
 from ..db import restore_snapshot_from_source
@@ -31,7 +30,7 @@ from ..notifications import (
     save_notify_config,
     send_test,
 )
-from ..paths import SitePathResolver, site_webroots
+from ..paths import SitePathResolver, resolve_within, site_webroots
 from ..scanner import Scanner
 from ..security import EnvelopeError, ReplayCache, load_secret, open_envelope
 from ..vault import Vault, VaultError, apply_removal
@@ -39,7 +38,31 @@ from ..watchdog import Monitor
 
 MAX_REQUEST = 1024 * 1024
 MAX_DIFF = 512 * 1024
-MAX_COMPARE_FILES = 3000
+MAX_COMPARE_FILES_PER_SITE = 3000
+
+# Comandos con I/O potencialmente lento (disco, BD, SMTP, Vault): se ejecutan
+# en un hilo para no congelar el event loop que atiende al resto de clientes.
+# Se serializan entre sí para conservar la semántica anterior.
+BLOCKING_COMMANDS = frozenset(
+    {
+        "clean",
+        "restore",
+        "vault_list",
+        "vault_diff",
+        "notify_get",
+        "notify_set",
+        "notify_test",
+        "prune",
+        "learn_hash",
+        "unlearn_hash",
+        "hash_blacklist",
+        "whitelist_add",
+        "whitelist_list",
+        "whitelist_remove",
+        "comparison_runs",
+        "comparison_rows",
+    }
+)
 COMPARE_CORPUS = Path("/var/lib/antivirus360/corpus")
 
 
@@ -60,6 +83,8 @@ class DaemonConfig:
     vault_dir: Path = Path("/var/lib/antivirus360/vault")
     # Retención del historial de comparaciones A360 vs ClamAV (0 = sin límite).
     retention_days: int = 180
+    # Retención de snapshots del Vault ya resueltos (restaurados o aplicados).
+    vault_retention_days: int = 90
     # Cada cuánto se purga en segundo plano (0 = solo al arrancar y a mano).
     prune_interval: float = 86400.0
     # Secreto compartido para firmar las peticiones del panel y del CLI.
@@ -74,9 +99,15 @@ class Daemon:
         self.config = config
         self.scanner = scanner
         self.state = StateStore(config.state_db)
-        self.vault = Vault(config.vault_dir)
+        # safe_root: el Vault solo escribe/borra dentro del árbol de sitios y
+        # nunca a través de symlinks.
+        self.vault = Vault(config.vault_dir, safe_root=self.scanner.config.virtual_root)
+        # Escaneos completos incrementales: la caché de archivos limpios vive
+        # en el mismo SQLite WAL que los incidentes.
+        self.scanner.cache = self.state
         self.started_at = time.time()
         self._stop: asyncio.Event | None = None
+        self._dispatch_lock: asyncio.Lock | None = None
         self._watch_stop = threading.Event()
         self._watch_thread: threading.Thread | None = None
         self._monitor: Monitor | None = None
@@ -123,9 +154,9 @@ class Daemon:
         if command == "shutdown" and peer_uid != 0:
             return {"ok": False, "error": "no autorizado"}
         if command == "uninstall":
-            # El panel (admin) o root pueden programar la desinstalación; el
-            # daemon es el único proceso privilegiado de la integración.
-            if peer_uid != 0 and not self._is_panel(peer_uid):
+            # Solo root: desinstalar afecta a todo el servidor y el panel web
+            # no debe poder hacerlo aunque su proceso sea de confianza.
+            if peer_uid != 0:
                 return {"ok": False, "error": "no autorizado"}
             return self._schedule_uninstall()
         if command in {"compare_sites", "comparison_runs", "comparison_rows"}:
@@ -429,7 +460,7 @@ class Daemon:
             return
         digest = hashlib.sha256(data).hexdigest()
         canonical = self._canonical_path(path)
-        if self.state.get_cached(canonical, digest, __version__) is not None:
+        if self.state.get_cached(canonical, digest, self.scanner.rules_version) is not None:
             with self._watch_lock:
                 self._watch_counts["cached"] += 1
             return
@@ -441,7 +472,7 @@ class Daemon:
             digest,
             stat_result.st_size,
             stat_result.st_mtime_ns,
-            __version__,
+            self.scanner.rules_version,
             verdict,
             len(findings),
         )
@@ -506,13 +537,22 @@ class Daemon:
             if not self._acquire_scan(site):
                 continue
             try:
+                paths: list[Path] = []
                 for path in self._iter_web_files(webroot):
-                    if len(rows) >= MAX_COMPARE_FILES:
+                    if len(paths) >= MAX_COMPARE_FILES_PER_SITE:
                         truncated = True
                         break
+                    paths.append(path)
+                if not paths:
+                    continue
+                # Un proceso de ClamAV por lote en vez de uno por archivo.
+                detections = clamav_scan_many(
+                    paths, "clamdscan", 120.0 + len(paths) * 2.0
+                )
+                for path in paths:
                     result = self.scanner.scan_file(path)
                     findings = self._whitelisted_findings(result)
-                    clam_hit, clam_detail = clamav_scan(path, "clamdscan", 120.0)
+                    clam_hit, clam_detail = detections.get(str(path), (False, ""))
                     rows.append(
                         {
                             "site": site,
@@ -526,8 +566,6 @@ class Daemon:
                     )
             finally:
                 self._release_scan(site)
-            if truncated:
-                break
         run_id = self.state.add_comparison("sitios", rows)
         for row in rows:
             if row["antivirus360"]:
@@ -578,7 +616,12 @@ class Daemon:
         """Purga comparaciones antiguas y caché de archivos que ya no existen."""
         comparisons = self.state.prune_comparisons(self.config.retention_days)
         cache = self.state.prune_file_cache()
-        return {"comparisons": comparisons, "cache": cache}
+        vault = 0
+        if self.config.vault_retention_days > 0:
+            vault = self.vault.prune(
+                self.config.vault_retention_days, require_resolved=True
+            )
+        return {"comparisons": comparisons, "cache": cache, "vault": vault}
 
     async def _prune_loop(self) -> None:
         interval = self.config.prune_interval
@@ -656,6 +699,10 @@ class Daemon:
 
     def _clean_path(self, path: Path, site: str) -> dict[str, Any]:
         """Aplica extirpaciones AST de alta confianza o cuarentena, con copia previa en el Vault."""
+        try:
+            path = resolve_within(path, self.scanner.config.virtual_root)
+        except (OSError, ValueError) as exc:
+            return {"ok": False, "error": f"ruta no permitida: {exc}"}
         report = self.scanner.scan(path)
         applied: list[dict[str, Any]] = []
         skipped: list[dict[str, Any]] = []
@@ -835,7 +882,7 @@ class Daemon:
     ) -> dict[str, Any]:
         """Pasa ClamAV por los mismos archivos (un proceso por lote) y registra sus detecciones."""
         hits: list[dict[str, Any]] = []
-        results = [result for result in report.results[:MAX_COMPARE_FILES] if not result.error]
+        results = [result for result in report.results[:MAX_COMPARE_FILES_PER_SITE] if not result.error]
         paths = [Path(result.path) for result in results]
         detections = (
             clamav_scan_many(paths, "clamdscan", 120.0 + len(paths) * 2.0) if paths else {}
@@ -870,6 +917,7 @@ class Daemon:
                 pass
 
         sock = self.config.socket_path
+        self._dispatch_lock = asyncio.Lock()
         sock.parent.mkdir(parents=True, exist_ok=True)
         if sock.exists():
             if stat.S_ISSOCK(sock.stat().st_mode):
@@ -934,6 +982,9 @@ class Daemon:
                 command = request.get("cmd")
                 if command in {"scan", "compare_sites"}:
                     response = await asyncio.to_thread(self.dispatch, request, peer_uid)
+                elif command in BLOCKING_COMMANDS and self._dispatch_lock is not None:
+                    async with self._dispatch_lock:
+                        response = await asyncio.to_thread(self.dispatch, request, peer_uid)
                 else:
                     response = self.dispatch(request, peer_uid)
                 await _send(writer, response)

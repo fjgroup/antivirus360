@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import queue
 import re
 import shutil
@@ -42,8 +43,13 @@ class PhpAstWorker:
         if not self.worker_path.is_file():
             raise PhpWorkerError(f"no existe el worker PHP: {self.worker_path}")
         self._stderr = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
-        command = [
-            _resolve_php_binary(self.php_binary),
+        command = [_resolve_php_binary(self.php_binary)]
+        run_as = _unprivileged_user()
+        if run_as is not None:
+            # El daemon corre como root: el parser no necesita privilegios ni
+            # la configuración/extensiones globales de PHP.
+            command.append("-n")
+        command += [
             "-d",
             f"memory_limit={self.memory_limit}",
             "-d",
@@ -52,6 +58,9 @@ class PhpAstWorker:
             "log_errors=0",
             str(self.worker_path),
         ]
+        popen_extra: dict[str, object] = {}
+        if run_as is not None:
+            popen_extra = {"user": run_as[0], "group": run_as[1], "extra_groups": []}
         try:
             self._process = subprocess.Popen(
                 command,
@@ -62,6 +71,7 @@ class PhpAstWorker:
                 encoding="utf-8",
                 errors="replace",
                 bufsize=1,
+                **popen_extra,
             )
         except OSError as exc:
             raise PhpWorkerError(f"no se pudo iniciar PHP: {exc}") from exc
@@ -158,6 +168,69 @@ class PhpAstWorker:
             return self._stderr.read()[-2000:].strip()
         except Exception:
             return ""
+
+
+class PhpAstPool:
+    """Varios workers PHP persistentes para no serializar escaneos concurrentes."""
+
+    def __init__(
+        self,
+        worker_path: str | Path,
+        *,
+        size: int = 2,
+        php_binary: str = "php",
+        timeout: float = 30.0,
+        memory_limit: str = "256M",
+    ) -> None:
+        self._workers = [
+            PhpAstWorker(
+                worker_path,
+                php_binary=php_binary,
+                timeout=timeout,
+                memory_limit=memory_limit,
+            )
+            for _ in range(max(1, size))
+        ]
+        self._slots: queue.LifoQueue[PhpAstWorker] = queue.LifoQueue()
+        for worker in self._workers:
+            self._slots.put(worker)
+
+    def analyze(self, content: bytes, path: str = "", timeout: float | None = None) -> dict[str, Any]:
+        worker = self._slots.get()
+        try:
+            return worker.analyze(content, path=path, timeout=timeout)
+        finally:
+            self._slots.put(worker)
+
+    def ping(self) -> dict[str, Any]:
+        worker = self._slots.get()
+        try:
+            return worker.ping()
+        finally:
+            self._slots.put(worker)
+
+    def close(self) -> None:
+        for worker in self._workers:
+            worker.close()
+
+    def kill(self) -> None:
+        for worker in self._workers:
+            worker.kill()
+
+
+def _unprivileged_user() -> tuple[int, int] | None:
+    """Usuario sin privilegios para el worker cuando el daemon es root."""
+    if os.name != "posix" or os.geteuid() != 0:
+        return None
+    import pwd
+
+    for name in ("nobody", "www-data", "apache"):
+        try:
+            entry = pwd.getpwnam(name)
+        except KeyError:
+            continue
+        return entry.pw_uid, entry.pw_gid
+    return 65534, 65534
 
 
 def _resolve_php_binary(binary: str) -> str:
