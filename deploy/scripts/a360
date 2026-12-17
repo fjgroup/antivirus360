@@ -55,6 +55,7 @@ Uso: a360 <comando> [opciones]
   db <ruta>              escanea bases de datos de sitios
   cms <ruta>             verifica integridad de WordPress
   hostaudit [--json]     audita cron, claves SSH, procesos y correo del host
+  rules-update --manifest URL --archive URL   instala un feed firmado de reglas
   capabilities           motores disponibles (YARA, PHP AST...)
   install                instala/actualiza daemon + panel
   uninstall [--purge]    desinstala (conserva datos salvo --purge)
@@ -80,6 +81,7 @@ case "$cmd" in
   db)           py db "$@" ;;
   cms)          py cms "$@" ;;
   hostaudit)    py hostaudit "$@" ;;
+  rules-update) py rules-update "$@" ;;
   capabilities) mapfile -t args < <(with_worker "$@"); py capabilities "${args[@]}" ;;
   install)      "$ROOT/deploy/install.sh" "$@" ;;
   uninstall)    "$ROOT/deploy/uninstall.sh" "$@" ;;

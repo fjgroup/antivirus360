@@ -188,6 +188,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="banea en Fail2ban las IPs públicas de eventos graves (opt-in)",
     )
     daemon_run.add_argument(
+        "--rules-feed-manifest", default="", help="URL del manifest.json firmado del feed de reglas"
+    )
+    daemon_run.add_argument(
+        "--rules-feed-archive", default="", help="URL del ZIP de reglas YARA del feed"
+    )
+    daemon_run.add_argument(
+        "--rules-feed-clamav", default="", help="URL del ZIP de firmas ClamAV del feed"
+    )
+    daemon_run.add_argument(
+        "--rules-feed-key", default="", help="fingerprint GPG esperado para el feed"
+    )
+    daemon_run.add_argument(
+        "--rules-feed-dest",
+        type=Path,
+        default=Path("/etc/antivirus360/rules"),
+        help="directorio de instalación del feed",
+    )
+    daemon_run.add_argument(
         "--secret-file",
         type=Path,
         default=Path("/etc/antivirus360/panel.secret"),
@@ -292,6 +310,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--reputation-block",
         action="store_true",
         help="bloquea (403) las IPs reputadas en vez de exigirles el desafío",
+    )
+
+    rules_update = sub.add_parser(
+        "rules-update", help="instala un feed firmado (GPG) de reglas YARA y firmas ClamAV"
+    )
+    rules_update.add_argument("--manifest", required=True, help="URL del manifest.json")
+    rules_update.add_argument("--archive", required=True, help="URL del ZIP de reglas YARA")
+    rules_update.add_argument("--clamav", default="", help="URL del ZIP de firmas ClamAV")
+    rules_update.add_argument("--key", default="", help="fingerprint GPG esperado (opcional)")
+    rules_update.add_argument(
+        "--dest", type=Path, default=Path("/etc/antivirus360/rules"), help="directorio destino"
     )
 
     hostaudit = sub.add_parser(
@@ -407,6 +436,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_db(args)
     if args.command == "hostaudit":
         return _run_hostaudit(args)
+    if args.command == "rules-update":
+        return _run_rules_update(args)
     if args.command == "watch":
         return _run_watch(args)
     if args.command == "daemon":
@@ -1015,6 +1046,11 @@ def _run_daemon(args: argparse.Namespace) -> int:
         notify_file=args.notify_file,
         waf_logs=tuple(args.waf_log) if args.waf_log else DaemonConfig.waf_logs,
         waf_auto_ban=args.waf_auto_ban,
+        rules_feed_manifest=args.rules_feed_manifest,
+        rules_feed_archive=args.rules_feed_archive,
+        rules_feed_clamav=args.rules_feed_clamav,
+        rules_feed_key=args.rules_feed_key,
+        rules_feed_dest=args.rules_feed_dest,
     )
     try:
         run_daemon(daemon_config, scanner)
@@ -1154,6 +1190,24 @@ def _run_webshield(args: argparse.Namespace) -> int:
     except (ShieldError, OSError, ValueError) as exc:
         print(f"a360: WebShield: {exc}", file=sys.stderr)
         return 2
+    return 0
+
+
+def _run_rules_update(args: argparse.Namespace) -> int:
+    from .feed import FeedError, update_from_urls
+
+    try:
+        result = update_from_urls(
+            args.manifest,
+            args.archive,
+            args.dest,
+            key=args.key,
+            clamav_url=args.clamav,
+        )
+    except FeedError as exc:
+        print(f"a360: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(result, indent=2, ensure_ascii=False))
     return 0
 
 

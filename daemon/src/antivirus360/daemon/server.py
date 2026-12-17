@@ -95,6 +95,7 @@ BLOCKING_COMMANDS = frozenset(
         "host_audit",
         "waf_events",
         "waf_rules",
+        "rules_update",
     }
 )
 COMPARE_CORPUS = Path("/var/lib/antivirus360/corpus")
@@ -133,6 +134,12 @@ class DaemonConfig:
     # SecRuleRemoveById (ApisCP incluye /etc/httpd/conf/siteN dentro del vhost).
     httpd_conf_dir: Path = Path("/etc/httpd/conf")
     httpd_reload: bool = True
+    # Feed firmado de reglas (opcional): sin manifest/archive no se actualiza.
+    rules_feed_manifest: str = ""
+    rules_feed_archive: str = ""
+    rules_feed_clamav: str = ""
+    rules_feed_key: str = ""
+    rules_feed_dest: Path = Path("/etc/antivirus360/rules")
 
 
 class Daemon:
@@ -532,6 +539,27 @@ class Daemon:
                     "count": self.state.count_waf_events(site or None),
                     "ingest": summary,
                 },
+            }
+        if command == "rules_update":
+            if peer_uid != 0 and not self._is_panel(peer_uid):
+                return {"ok": False, "error": "no autorizado"}
+            if not self.config.rules_feed_manifest or not self.config.rules_feed_archive:
+                return {"ok": False, "error": "no hay feed de reglas configurado"}
+            from ..feed import FeedError, update_from_urls
+
+            try:
+                update = update_from_urls(
+                    self.config.rules_feed_manifest,
+                    self.config.rules_feed_archive,
+                    self.config.rules_feed_dest,
+                    key=self.config.rules_feed_key,
+                    clamav_url=self.config.rules_feed_clamav,
+                )
+            except FeedError as exc:
+                return {"ok": False, "error": f"feed rechazado: {exc}"}
+            return {
+                "ok": True,
+                "data": {"update": update, "capabilities": self.scanner.reload_rules()},
             }
         if command == "waf_rules":
             if peer_uid != 0 and not self._is_panel(peer_uid):

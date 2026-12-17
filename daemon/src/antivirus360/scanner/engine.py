@@ -83,6 +83,13 @@ class Scanner:
         if self._php is not None:
             self._php.close()
 
+    def reload_rules(self) -> dict[str, object]:
+        """Recompila YARA y refresca ``rules_version`` tras un feed firmado."""
+        if self.config.enable_yara:
+            self.yara = YaraEngine(self.config.rules_dir or default_rules_dir())
+        self.rules_version = self._compute_rules_version()
+        return self.capabilities()
+
     def capabilities(self) -> dict[str, object]:
         yara_info: dict[str, object] = {"available": False, "enabled": False, "reason": "deshabilitado"}
         if self.yara is not None:
