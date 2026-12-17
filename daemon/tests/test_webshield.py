@@ -67,6 +67,12 @@ def test_suspicious_paths_and_helper() -> None:
     assert is_suspicious_path("/wp-login.php", ("wp-login.php",))
     assert is_suspicious_path("/?s=hola", ("?s=",))
     assert not is_suspicious_path("/index.php", ("wp-login.php",))
+    # Evasiones con codificación URL (simple y doble) y bytes nulos.
+    assert is_suspicious_path("/%77p-login.php", ("wp-login.php",))
+    assert is_suspicious_path("/%2eenv", ("/.env",))
+    assert is_suspicious_path("/%252eenv", ("/.env",))
+    assert is_suspicious_path("/wp-login%00.php", ("wp-login.php",))
+    assert not is_suspicious_path("/%69ndex.php", ("wp-login.php", "/.env"))
     assert parse_host_port("127.0.0.1:8081", default_port=80) == ("127.0.0.1", 8081)
     assert parse_host_port("localhost", default_port=80) == ("localhost", 80)
     page = challenge_page(challenge="abc", difficulty=3, next_target="/wp-login.php")
@@ -106,6 +112,18 @@ class _BackendHandler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
     do_GET = do_POST = _reply
+
+
+class _HostEchoHandler(BaseHTTPRequestHandler):
+    def log_message(self, fmt: str, *args: object) -> None:  # noqa: A003
+        return
+
+    def do_GET(self) -> None:  # noqa: N802
+        payload = (self.headers.get("Host") or "").encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
 
 
 @pytest.fixture()
@@ -178,7 +196,13 @@ def test_proxy_challenges_suspicious_path_and_accepts_pow(stack: ShieldProxy) ->
 def test_proxy_rejects_invalid_solution_and_bad_cookie(stack: ShieldProxy) -> None:
     port = stack.address[1]
     token = create_challenge(SECRET)
-    query = urlencode({"c": token, "n": "0", "next": "/"})
+    # "0" podía ser una solución válida por azar (1/16 con dificultad 1), lo que
+    # hacía el test intermitente. Se busca una solución garantizada inválida.
+    _ts, nonce = parse_challenge(SECRET, token, ttl=300)
+    bad_solution = next(
+        str(i) for i in range(1000) if not verify_pow(nonce, str(i), stack.config.difficulty)
+    )
+    query = urlencode({"c": token, "n": bad_solution, "next": "/"})
     status, _headers, _body = _request(port, "GET", f"/__a360/verify?{query}")
     assert status == 403
 
@@ -213,6 +237,96 @@ def test_proxy_challenges_when_rate_limit_exceeded() -> None:
         status, headers, _body = _request(port, "GET", "/")
         assert status == 200
         assert headers.get("X-A360-Shield") == "challenge"
+    finally:
+        proxy.stop()
+        backend.shutdown()
+        backend.server_close()
+
+
+def test_proxy_preserves_original_host() -> None:
+    backend = ThreadingHTTPServer(("127.0.0.1", 0), _HostEchoHandler)
+    thread = threading.Thread(target=backend.serve_forever, daemon=True)
+    thread.start()
+    proxy = ShieldProxy(
+        ShieldConfig(
+            secret=SECRET,
+            listen_host="127.0.0.1",
+            listen_port=0,
+            backend_host="127.0.0.1",
+            backend_port=backend.server_address[1],
+            difficulty=1,
+            rate_limit=100,
+        )
+    )
+    proxy.start()
+    try:
+        port = proxy.address[1]
+        status, _headers, body = _request(
+            port, "GET", "/", headers={"Host": "tienda.example.com:8443"}
+        )
+        assert status == 200
+        assert body == b"tienda.example.com:8443"
+    finally:
+        proxy.stop()
+        backend.shutdown()
+        backend.server_close()
+
+
+def test_proxy_rejects_oversized_body() -> None:
+    backend = ThreadingHTTPServer(("127.0.0.1", 0), _BackendHandler)
+    thread = threading.Thread(target=backend.serve_forever, daemon=True)
+    thread.start()
+    proxy = ShieldProxy(
+        ShieldConfig(
+            secret=SECRET,
+            listen_host="127.0.0.1",
+            listen_port=0,
+            backend_host="127.0.0.1",
+            backend_port=backend.server_address[1],
+            difficulty=1,
+            rate_limit=100,
+            max_body_size=8,
+        )
+    )
+    proxy.start()
+    try:
+        port = proxy.address[1]
+        status, _headers, _body = _request(port, "POST", "/", body=b"x" * 9)
+        assert status == 413
+        status, _headers, body = _request(port, "POST", "/", body=b"12345678")
+        assert status == 200
+        assert body == b"backend:POST:/:12345678"
+    finally:
+        proxy.stop()
+        backend.shutdown()
+        backend.server_close()
+
+
+def test_proxy_rate_limits_valid_cookie() -> None:
+    backend = ThreadingHTTPServer(("127.0.0.1", 0), _BackendHandler)
+    thread = threading.Thread(target=backend.serve_forever, daemon=True)
+    thread.start()
+    proxy = ShieldProxy(
+        ShieldConfig(
+            secret=SECRET,
+            listen_host="127.0.0.1",
+            listen_port=0,
+            backend_host="127.0.0.1",
+            backend_port=backend.server_address[1],
+            difficulty=1,
+            rate_limit=1,
+            rate_window=60,
+        )
+    )
+    proxy.start()
+    try:
+        port = proxy.address[1]
+        cookie = make_cookie(SECRET, ip="127.0.0.1", ttl=60)
+        headers = {"Cookie": f"a360_shield={cookie}"}
+        assert _request(port, "GET", "/", headers=headers)[0] == 200
+        status, response_headers, _body = _request(port, "GET", "/", headers=headers)
+        assert status == 200
+        assert response_headers.get("X-A360-Shield") == "challenge"
     finally:
         proxy.stop()
         backend.shutdown()

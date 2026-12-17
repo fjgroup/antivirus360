@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -7,6 +8,7 @@ import pytest
 from antivirus360.config import ScannerConfig
 from antivirus360.daemon import Daemon, DaemonConfig
 from antivirus360.scanner import Scanner
+from antivirus360.security import EnvelopeError, sign_envelope
 
 
 @pytest.fixture(autouse=True)
@@ -14,6 +16,9 @@ def _no_real_clamav(monkeypatch):
     """Los tests no deben invocar clamdscan del sistema."""
     monkeypatch.setattr(
         "antivirus360.daemon.server.clamav_scan", lambda *args, **kwargs: (False, "")
+    )
+    monkeypatch.setattr(
+        "antivirus360.daemon.server.clamav_scan_many", lambda *args, **kwargs: {}
     )
 
 
@@ -25,6 +30,7 @@ def _daemon(tmp_path: Path) -> Daemon:
         socket_path=tmp_path / "daemon.sock",
         state_db=tmp_path / "state.db",
         vault_dir=tmp_path / "vault",
+        secret_file=tmp_path / "panel.secret",
     )
     return Daemon(config, scanner)
 
@@ -177,7 +183,7 @@ def test_whitelist_filters_scan_findings(tmp_path: Path) -> None:
         second = daemon.dispatch({"cmd": "scan", "path": str(target)}, peer_uid=0)
         assert second["ok"] and second["data"]["findings_count"] == 0
         listed = daemon.dispatch({"cmd": "whitelist_list", "site": "site1"}, peer_uid=0)
-        assert listed["data"][0]["path"] == str(target.resolve())
+        assert listed["data"][0]["path"] == daemon._canonical_path(target)
         row_id = listed["data"][0]["id"]
         assert daemon.dispatch(
             {"cmd": "whitelist_remove", "id": row_id, "site": "site1"}, peer_uid=0
@@ -231,7 +237,11 @@ def test_clean_applies_ast_removal_and_clears_incident(tmp_path: Path, monkeypat
     daemon = _daemon(tmp_path)
     try:
         daemon.state.record_incident(
-            path=str(target), action="surgical", severity="critical", rule_ids=["R"], site="site1"
+            path=daemon._canonical_path(target),
+            action="surgical",
+            severity="critical",
+            rule_ids=["R"],
+            site="site1",
         )
 
         class Result:
@@ -354,6 +364,115 @@ def test_whitelist_rejects_foreign_site(tmp_path: Path) -> None:
         daemon.state.close()
 
 
+def test_whitelist_add_requires_site_owner(tmp_path: Path, monkeypatch) -> None:
+    target = _malicious_site_file(tmp_path)
+    monkeypatch.setattr("antivirus360.daemon.server._path_uid", lambda path: 1234)
+    daemon = _daemon(tmp_path)
+    try:
+        denied = daemon.dispatch(
+            {"cmd": "whitelist_add", "path": str(target), "site": "site1"}, peer_uid=1000
+        )
+        assert not denied["ok"]
+        assert "no autorizado" in denied["error"]
+        allowed = daemon.dispatch(
+            {"cmd": "whitelist_add", "path": str(target), "site": "site1"}, peer_uid=1234
+        )
+        assert allowed["ok"], allowed
+    finally:
+        daemon.state.close()
+
+
+def test_whitelist_add_rejects_invalid_sha256(tmp_path: Path) -> None:
+    target = _malicious_site_file(tmp_path)
+    daemon = _daemon(tmp_path)
+    try:
+        response = daemon.dispatch(
+            {"cmd": "whitelist_add", "path": str(target), "site": "site1", "sha256": "no-es-un-hash"},
+            peer_uid=0,
+        )
+        assert not response["ok"]
+        assert "hash" in response["error"]
+    finally:
+        daemon.state.close()
+
+
+def test_whitelist_add_binds_the_provided_hash(tmp_path: Path) -> None:
+    target = _malicious_site_file(tmp_path)
+    digest = hashlib.sha256(target.read_bytes()).hexdigest()
+    daemon = _daemon(tmp_path)
+    try:
+        response = daemon.dispatch(
+            {"cmd": "whitelist_add", "path": str(target), "site": "site1", "sha256": digest},
+            peer_uid=0,
+        )
+        assert response["ok"], response
+        listed = daemon.dispatch({"cmd": "whitelist_list", "site": "site1"}, peer_uid=0)
+        assert listed["data"][0]["sha256"] == digest
+    finally:
+        daemon.state.close()
+
+
+def test_authenticate_is_fail_closed_without_secret(tmp_path: Path) -> None:
+    daemon = _daemon(tmp_path)
+    try:
+        with pytest.raises(EnvelopeError):
+            daemon.authenticate({"cmd": "ping"})
+    finally:
+        daemon.state.close()
+
+
+def test_authenticate_accepts_signed_envelope(tmp_path: Path) -> None:
+    secret = "a" * 64
+    secret_file = tmp_path / "panel.secret"
+    secret_file.write_text(secret, encoding="utf-8")
+    scanner = Scanner(
+        ScannerConfig(enable_yara=False, enable_php_ast=False, virtual_root=tmp_path / "virtual")
+    )
+    config = DaemonConfig(
+        socket_path=tmp_path / "daemon.sock",
+        state_db=tmp_path / "state.db",
+        vault_dir=tmp_path / "vault",
+        secret_file=secret_file,
+    )
+    daemon = Daemon(config, scanner)
+    try:
+        envelope = sign_envelope({"cmd": "ping"}, secret)
+        assert daemon.authenticate(envelope) == {"cmd": "ping"}
+        with pytest.raises(EnvelopeError):
+            daemon.authenticate({"cmd": "ping"})
+    finally:
+        daemon.state.close()
+
+
+def test_vault_diff_returns_patch_and_checks_site(tmp_path: Path) -> None:
+    target = _malicious_site_file(tmp_path)
+    daemon = _daemon(tmp_path)
+    try:
+        entry = daemon.vault.store(
+            path=target,
+            original=target.read_bytes(),
+            proposed=b"<?php echo 1;",
+            stat=target.stat(),
+            site="site1",
+            diff="--- a/evil.php\n+++ b/evil.php\n@@ -1 +1 @@\n-<?php system($_POST['cmd']);\n+<?php echo 1;\n",
+        )
+        response = daemon.dispatch(
+            {"cmd": "vault_diff", "incident_id": entry.incident_id, "site": "site1"}, peer_uid=0
+        )
+        assert response["ok"], response
+        assert "+<?php echo 1;" in response["data"]["diff"]
+        denied = daemon.dispatch(
+            {"cmd": "vault_diff", "incident_id": entry.incident_id, "site": "site2"}, peer_uid=0
+        )
+        assert not denied["ok"]
+        as_root = daemon.dispatch(
+            {"cmd": "vault_diff", "incident_id": entry.incident_id}, peer_uid=0
+        )
+        assert as_root["ok"], as_root
+    finally:
+        daemon.state.close()
+
+
 def test_restore_from_vault(tmp_path: Path) -> None:
     target = _malicious_site_file(tmp_path)
     original = b"<?php echo 'legit';"
@@ -389,5 +508,98 @@ def test_restore_from_vault(tmp_path: Path) -> None:
         )
         assert restored_admin["ok"], restored_admin
         assert target.read_bytes() == original
+    finally:
+        daemon.state.close()
+
+
+def test_incident_paths_are_normalized_to_fst_view(tmp_path: Path) -> None:
+    target = _malicious_site_file(tmp_path)
+    daemon = _daemon(tmp_path)
+    try:
+        incident = daemon._record_incident(
+            path=str(target), action="surgical", severity="high", rule_ids=["R"], site="site1"
+        )
+        assert incident is not None
+        expected_tail = str(
+            Path("site1") / "fst" / "var" / "www" / "html" / "evil.php"
+        )
+        assert incident["path"].endswith(expected_tail)
+        listed = daemon.dispatch({"cmd": "incidents", "site": "site1"}, peer_uid=0)["data"]
+        assert listed[0]["path"] == incident["path"]
+    finally:
+        daemon.state.close()
+
+
+def test_whitelist_paths_are_normalized(tmp_path: Path) -> None:
+    target = _malicious_site_file(tmp_path)
+    daemon = _daemon(tmp_path)
+    try:
+        response = daemon.dispatch(
+            {"cmd": "whitelist_add", "path": str(target), "site": "site1"}, peer_uid=0
+        )
+        assert response["ok"], response
+        canonical = response["data"]["path"]
+        assert canonical.endswith(str(Path("fst") / "var" / "www" / "html" / "evil.php"))
+        digest = hashlib.sha256(target.read_bytes()).hexdigest()
+        assert daemon.state.is_whitelisted(canonical, digest, "R")
+    finally:
+        daemon.state.close()
+
+
+def test_watchdog_remediation_runs_when_enabled(tmp_path: Path, monkeypatch) -> None:
+    target = _malicious_site_file(tmp_path)
+    scanner = Scanner(
+        ScannerConfig(enable_yara=False, enable_php_ast=False, virtual_root=tmp_path / "virtual")
+    )
+    config = DaemonConfig(
+        socket_path=tmp_path / "daemon.sock",
+        state_db=tmp_path / "state.db",
+        vault_dir=tmp_path / "vault",
+        secret_file=tmp_path / "panel.secret",
+        watch_paths=(tmp_path / "virtual",),
+        watch_remediate=True,
+    )
+    daemon = Daemon(config, scanner)
+    calls: list[tuple[Path, str]] = []
+    monkeypatch.setattr(
+        daemon,
+        "_clean_path",
+        lambda path, site: calls.append((path, site)) or {"ok": True, "data": {}},
+    )
+    try:
+        daemon._on_watch_event(target)
+        assert calls == [(target, "site1")]
+    finally:
+        daemon.state.close()
+
+
+def test_scan_with_clamav_batches_all_files(tmp_path: Path, monkeypatch) -> None:
+    daemon = _daemon(tmp_path)
+    calls: list[list[Path]] = []
+
+    def fake_many(paths, clamscan, timeout):
+        calls.append(list(paths))
+        return {str(paths[0]): (True, f"{paths[0]}: Test.Sig FOUND")}
+
+    monkeypatch.setattr("antivirus360.daemon.server.clamav_scan_many", fake_many)
+
+    class Result:
+        def __init__(self, path: Path) -> None:
+            self.path = path
+            self.error = None
+            self.sha256 = "a" * 64
+
+    class Report:
+        results = [
+            Result(tmp_path / "a.php"),
+            Result(tmp_path / "b.php"),
+            Result(tmp_path / "c.php"),
+        ]
+
+    try:
+        outcome = daemon._scan_with_clamav(Report(), "site1")
+        assert len(calls) == 1
+        assert len(calls[0]) == 3
+        assert outcome["hits"] == 1
     finally:
         daemon.state.close()

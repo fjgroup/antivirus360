@@ -14,16 +14,26 @@ install -m 0644 "$SRC/apps/antivirus360/routes.php" "$APNSCP_ROOT/apps/antivirus
 install -m 0644 "$SRC/apps/antivirus360/views/index.blade.php" "$APNSCP_ROOT/apps/antivirus360/views/"
 # Inyecta el secreto compartido (solo hexadecimal) en el módulo instalado.
 SECRET_FILE=${A360_CONFIG_DIR:-/etc/antivirus360}/panel.secret
-SECRET=""
-if [ -r "$SECRET_FILE" ]; then
-  SECRET=$(tr -d '\r\n' < "$SECRET_FILE")
-  case "$SECRET" in
-    *[!0-9a-fA-F]*) SECRET="" ;;
-  esac
+if [ ! -r "$SECRET_FILE" ]; then
+  echo "ERROR: no se puede leer $SECRET_FILE; instala antes el daemon (deploy/install-daemon.sh)" >&2
+  exit 1
 fi
-sed "s|__A360_HMAC_SECRET__|$SECRET|g" \
-  "$SRC/modules/antivirus360.php" > "$APNSCP_ROOT/lib/modules/antivirus360.php"
-chmod 0644 "$APNSCP_ROOT/lib/modules/antivirus360.php"
+SECRET=$(tr -d '\r\n' < "$SECRET_FILE")
+case "$SECRET" in
+  "" | *[!0-9a-fA-F]*)
+    echo "ERROR: $SECRET_FILE debe contener un secreto hexadecimal no vacío" >&2
+    exit 1
+    ;;
+esac
+# El módulo contiene el secreto HMAC: solo root y el grupo del panel pueden leerlo.
+(umask 077; sed "s|__A360_HMAC_SECRET__|$SECRET|g" \
+  "$SRC/modules/antivirus360.php" > "$APNSCP_ROOT/lib/modules/antivirus360.php")
+if getent group apnscp >/dev/null 2>&1; then
+  chown root:apnscp "$APNSCP_ROOT/lib/modules/antivirus360.php"
+else
+  chown root "$APNSCP_ROOT/lib/modules/antivirus360.php"
+fi
+chmod 0640 "$APNSCP_ROOT/lib/modules/antivirus360.php"
 
 # El menú se construye desde config/custom/templates/<rol>.php y se cachea por sesión.
 TEMPLATES="$APNSCP_ROOT/config/custom/templates"

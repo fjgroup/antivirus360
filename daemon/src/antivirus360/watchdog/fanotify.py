@@ -19,7 +19,16 @@ FAN_MARK_MOUNT = 0x00000010
 
 FAN_MODIFY = 0x00000002
 FAN_CLOSE_WRITE = 0x00000008
+FAN_MOVED_TO = 0x00000080
 FAN_Q_OVERFLOW = 0x00004000
+
+# Renombrar/mover un archivo dentro del árbol vigilado no genera CLOSE_WRITE:
+# sin MOVED_TO, soltar un webshell con `mv` pasa desapercibido.
+WATCH_MASK = FAN_CLOSE_WRITE | FAN_MOVED_TO
+
+
+def interesting_event(mask: int) -> bool:
+    return bool(mask & WATCH_MASK)
 
 AT_FDCWD = -100
 EVENT_HEADER = struct.Struct("=IBBHQii")  # event_len, vers, reserved, metadata_len, mask, fd, pid
@@ -79,7 +88,7 @@ def parse_events(data: bytes) -> list[tuple[int, int, int]]:
 class FanotifySource:
     """Marks a mount and yields paths of FAN_CLOSE_WRITE events."""
 
-    def __init__(self, paths: list[str | Path], mask: int = FAN_CLOSE_WRITE) -> None:
+    def __init__(self, paths: list[str | Path], mask: int = WATCH_MASK) -> None:
         if platform.system() != "Linux":
             raise OSError(errno.ENOSYS, "fanotify solo está disponible en Linux")
         if not paths:
@@ -144,7 +153,7 @@ class FanotifySource:
                 path = ""
             finally:
                 os.close(event_fd)
-            if path and (mask & FAN_CLOSE_WRITE):
+            if path and interesting_event(mask):
                 paths.append(path)
         return paths
 

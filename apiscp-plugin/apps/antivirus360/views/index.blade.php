@@ -31,6 +31,7 @@
     };
     $learned = $isAdmin ? $Page->getLearnedHashes() : [];
     $learnedHashes = array_column($learned, 'sha256');
+    $patch = $Page->getPatch();
 @endphp
 
 <div class="row mb-3">
@@ -190,6 +191,7 @@
                                 @endif
                                 @if ($isAdmin && !empty($incident['site']))
                                     <form method="POST" action="{{ \Template_Engine::app('nexus') }}" class="d-inline mb-0">
+                                        <input type="hidden" name="_token" value="{{ $csrf }}">
                                         <input type="hidden" name="hijack" value="{{ $incident['site'] }}">
                                         <button type="submit" class="btn btn-link btn-sm p-0 ml-1 align-baseline"
                                                 title="Entrar a la cuenta {{ $incident['site'] }} para revisar el archivo">
@@ -304,6 +306,11 @@
                                 @endif
                             </td>
                             <td class="text-right">
+                                <a class="btn btn-sm btn-outline-secondary"
+                                   href="{{ \Template_Engine::app('antivirus360') }}?incident={{ urlencode((string) $entry['incident_id']) }}#a360-patch"
+                                   title="Ver el diff guardado en el Vault">
+                                    <i class="fa fa-code"></i> Diff
+                                </a>
                                 @if (!$restored)
                                     <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/restore" class="mb-0"
                                           onsubmit="return confirm('¿Restaurar la versión original guardada en el Vault?');">
@@ -322,6 +329,27 @@
         </div>
     @endif
 </div>
+
+@if (!empty($patch))
+<div class="card mt-3" id="a360-patch">
+    <div class="card-header d-flex justify-content-between align-items-center">
+        <span><i class="fa fa-code"></i> Diff de la copia <code>{{ $patch['incident_id'] ?? '' }}</code></span>
+        <span class="small text-muted text-break">{{ $patch['path'] ?? '' }}</span>
+    </div>
+    <div class="card-body">
+        @if (!empty($patch['error']))
+            <div class="alert alert-warning mb-0">{{ $patch['error'] }}</div>
+        @else
+            @if (!empty($patch['truncated']))
+                <div class="alert alert-info small">
+                    Diff truncado; revisa el <code>patch.diff</code> completo en el Vault del servidor.
+                </div>
+            @endif
+            <pre class="mb-0 small" style="max-height: 480px; overflow: auto;">{{ $patch['diff'] ?? '' }}</pre>
+        @endif
+    </div>
+</div>
+@endif
 
 @if (!$isAdmin)
 <div class="card mt-3">

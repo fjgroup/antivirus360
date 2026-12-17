@@ -73,6 +73,34 @@ def test_clamav_scan_streams_with_clamdscan(tmp_path: Path, monkeypatch) -> None
     assert "--stream" not in calls[1]
 
 
+def test_clamav_scan_many_parses_batch_output(tmp_path: Path, monkeypatch) -> None:
+    from antivirus360.compare import _clamav_scan_many
+
+    a = tmp_path / "a.php"
+    b = tmp_path / "b.php"
+    c = tmp_path / "c.php"
+    calls = []
+
+    class Proc:
+        returncode = 1
+        stdout = f"{a}: Win.Test FOUND\n{b}: Win.Test FOUND\n"
+        stderr = ""
+
+    def fake_run(args, **kwargs):
+        calls.append(args)
+        return Proc()
+
+    monkeypatch.setattr("antivirus360.compare.subprocess.run", fake_run)
+
+    results = _clamav_scan_many([a, b, c], "clamdscan", 10)
+
+    assert results[str(a)][0]
+    assert results[str(b)][0]
+    assert results[str(c)] == (False, "")
+    assert len(calls) == 1
+    assert "--stream" in calls[0]
+
+
 def test_compare_paths_live_directory(tmp_path: Path, monkeypatch) -> None:
     root = tmp_path / "site"
     root.mkdir()

@@ -12,17 +12,21 @@ sp.auto_cookie_secure.enable();
 sp.disable_function.function("mail").param("additional_params").value_r("\\-").drop();
 sp.disable_function.function("mb_send_mail").param("additional_params").value_r("\\-").drop();
 
+# En ApisCP cada sitio corre en un chroot: dentro de él la ruta es /var/www/...,
+# y desde el panel de control se ve como /home/virtual/siteN/fst/var/www/...
+# Por eso las rutas aceptan ambos prefijos.
+
 # Virtual patching: ejecución de comandos desde directorios de escritura pública
-sp.disable_function.function("system").filename_r("^/home/virtual/site[0-9]+/fst/var/www/.*/(?:uploads|images|cache)/").drop();
-sp.disable_function.function("exec").filename_r("^/home/virtual/site[0-9]+/fst/var/www/.*/(?:uploads|images|cache)/").drop();
-sp.disable_function.function("shell_exec").filename_r("^/home/virtual/site[0-9]+/fst/var/www/.*/(?:uploads|images|cache)/").drop();
-sp.disable_function.function("passthru").filename_r("^/home/virtual/site[0-9]+/fst/var/www/.*/(?:uploads|images|cache)/").drop();
-sp.disable_function.function("proc_open").filename_r("^/home/virtual/site[0-9]+/fst/var/www/.*/(?:uploads|images|cache)/").drop();
-sp.disable_function.function("popen").filename_r("^/home/virtual/site[0-9]+/fst/var/www/.*/(?:uploads|images|cache)/").drop();
+sp.disable_function.function("system").filename_r("^(?:/home/virtual/site[0-9]+/fst)?/var/www/.*/(?:uploads|images|cache)/").drop();
+sp.disable_function.function("exec").filename_r("^(?:/home/virtual/site[0-9]+/fst)?/var/www/.*/(?:uploads|images|cache)/").drop();
+sp.disable_function.function("shell_exec").filename_r("^(?:/home/virtual/site[0-9]+/fst)?/var/www/.*/(?:uploads|images|cache)/").drop();
+sp.disable_function.function("passthru").filename_r("^(?:/home/virtual/site[0-9]+/fst)?/var/www/.*/(?:uploads|images|cache)/").drop();
+sp.disable_function.function("proc_open").filename_r("^(?:/home/virtual/site[0-9]+/fst)?/var/www/.*/(?:uploads|images|cache)/").drop();
+sp.disable_function.function("popen").filename_r("^(?:/home/virtual/site[0-9]+/fst)?/var/www/.*/(?:uploads|images|cache)/").drop();
 
 # Inclusión de archivos desde directorios de escritura pública
-sp.disable_function.function("include").filename_r("^/home/virtual/site[0-9]+/fst/var/www/.*/(?:uploads|images|cache)/").drop();
-sp.disable_function.function("require").filename_r("^/home/virtual/site[0-9]+/fst/var/www/.*/(?:uploads|images|cache)/").drop();
+sp.disable_function.function("include").filename_r("^(?:/home/virtual/site[0-9]+/fst)?/var/www/.*/(?:uploads|images|cache)/").drop();
+sp.disable_function.function("require").filename_r("^(?:/home/virtual/site[0-9]+/fst)?/var/www/.*/(?:uploads|images|cache)/").drop();
 
 # Opciones que requieren validación por aplicación (opt-in, NO activar a ciegas):
 # sp.unserialize_hmac.enable();   # puede romper plugins con datos serializados previos

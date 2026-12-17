@@ -10,12 +10,12 @@ A diferencia de `inotify` (que requiere crear miles de *watches* recursivos y co
 
 ### Diseño del Watchdog (`antivirus360-watchdog`)
 1. **Eventos Monitoreados:**
-   - Se utiliza `FAN_CLOSE_WRITE` sobre `/home/virtual` filtrando en memoria las rutas que coincidan con `^/home/virtual/site\d+/shadow/(var/www|tmp|var/tmp)/` (y `/tmp`, `/var/tmp` globales).
-   - *¿Por qué `FAN_CLOSE_WRITE` y no `FAN_OPEN_PERM` global?* Bloquear de forma síncrona (`FAN_OPEN_PERM`) cada lectura de PHP bajo alta concurrencia puede generar cuellos de botella o deadlocks si el demonio se reinicia. Se reserva `FAN_OPEN_PERM` únicamente de forma opcional para directorios críticos de subidas (`wp-content/uploads`) si el administrador activa el modo estricto.
-2. **Cola de Prioridad y *Debouncing*:**
-   - Si un usuario actualiza WordPress o instala un tema con 1.200 archivos, el watchdog agrupa eventos por `(path, timestamp)` con un debounce de 150 ms y los procesa en un *pool* de workers asíncronos priorizando extensiones ejecutables (`.php`, `.phtml`, `.htaccess`, `.js`).
-3. **Respuesta en Milisegundos:**
-   - Un archivo PHP malicioso subido vía un formulario vulnerable se detecta y neutraliza (limpieza quirúrgica o cuarentena) en **< 200 ms** tras cerrarse el descriptor de escritura.
+   - Se usa `fanotify` con `FAN_CLOSE_WRITE` y `FAN_MARK_MOUNT` sobre todos los puntos de montaje bajo la raíz vigilada (`--watch /home/virtual`), incluidos los bind mounts por sitio de ApisCP. Después se filtra en memoria por raíz vigilada y por extensión/nombre interesante (`.php`, `.phtml`, `.inc`, `.js`, `.html`, `.htm`, `.htaccess`, `.user.ini`).
+   - *¿Por qué `FAN_CLOSE_WRITE` y no `FAN_OPEN_PERM`?* Bloquear de forma síncrona cada apertura de PHP bajo alta concurrencia puede generar cuellos de botella o deadlocks si el demonio se reinicia. El bloqueo preventivo (`FAN_OPEN_PERM`) **no está implementado**; el watchdog es de notificación y análisis.
+2. **Cola y *Debouncing*:**
+   - Si un usuario actualiza WordPress o instala un tema con 1.200 archivos, el watchdog agrupa eventos por ruta con un debounce de 150 ms (`DebounceQueue`) antes de procesarlos, evitando escanear el mismo archivo varias veces.
+3. **Respuesta:**
+   - Por cada archivo listo consulta la caché SHA-256, escanea si cambió, actualiza la caché y registra el incidente (con aviso por correo si hay una detección nueva). **No neutraliza ni limpia automáticamente**: la limpieza quirúrgica o la cuarentena se ejecutan desde el panel o con `a360 clean`, siempre con copia previa en el Vault.
 
 ---
 
@@ -36,8 +36,8 @@ Se compila `snuffleupagus.so` contra las versiones de PHP instaladas en el servi
 - **Modo Simulación vs Modo Bloqueo:**
   - Cada regla soporta `.simulation()` (solo registra en syslog/journald para nuestro daemon sin romper apps legítimas) antes de pasar a `.drop()` en producción.
 - **Aclaración importante sobre las reglas incluidas:** el archivo `rules/snuffleupagus/antivirus360.rules` contiene solo reglas conservadoras activas (cookies, `mail()` y ejecución/inclusión desde directorios de escritura pública). Las opciones agresivas (`unserialize_hmac`, `readonly_exec`, `global_strict` y el bloqueo de `eval`) están **comentadas y son opt-in**: Antivirus360 no las activa ni las desactiva automáticamente. El instalador tampoco compila ni carga la extensión Snuffleupagus por el momento: instalarla es una decisión manual del administrador por cada versión de PHP.
-- **Telemetría hacia `antivirus360d`:**
-  - Un lector de `journald` / syslog en `antivirus360d` captura los eventos `[snuffleupagus]` en tiempo real, los atribuye al `siteXX` correspondiente por ruta y los muestra en el panel del cliente como **"Ataque Proactivo Bloqueado"** (disparando opcionalmente un escaneo quirúrgico inmediato del archivo involucrado).
+- **Telemetría hacia `antivirus360d` (pendiente, no implementada):**
+  - El diseño prevé un lector de `journald` / syslog que capture los eventos `[snuffleupagus]`, los atribuya al `siteXX` por ruta y los muestre en el panel como **"Ataque Proactivo Bloqueado"**. Hoy el daemon no consume esos logs: la evidencia queda en journald y en las reglas de Snuffleupagus.
 
 ### 2.2. Endurecimiento de Directorios de Subidas
 Complementario a Snuffleupagus, generamos una directiva Apache segura (compatible con `htrebuild` de ApisCP) que prohíbe la ejecución directa de intérpretes PHP dentro de `wp-content/uploads`, `wp-content/cache`, `images/` (Joomla) y `storage/app/public`, mitigando el 80% de webshells subidos por formularios de contacto o editores WYSIWYG.

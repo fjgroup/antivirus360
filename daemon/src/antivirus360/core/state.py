@@ -114,11 +114,12 @@ class StateStore:
 
     # -- scan cache --------------------------------------------------------
     def get_cached(self, path: str, sha256: str, rules_version: str) -> dict[str, Any] | None:
-        row = self._connection.execute(
-            "SELECT verdict, findings FROM file_cache "
-            "WHERE path = ? AND sha256 = ? AND rules_version = ?",
-            (path, sha256, rules_version),
-        ).fetchone()
+        with self._lock:
+            row = self._connection.execute(
+                "SELECT verdict, findings FROM file_cache "
+                "WHERE path = ? AND sha256 = ? AND rules_version = ?",
+                (path, sha256, rules_version),
+            ).fetchone()
         return dict(row) if row else None
 
     def put_cache(
@@ -265,15 +266,16 @@ class StateStore:
         return run_id
 
     def list_comparison_runs(self, limit: int = 20) -> list[dict[str, Any]]:
-        rows = self._connection.execute(
-            "SELECT run_id, target, min(created_at) AS created_at, count(*) AS files, "
-            "sum(CASE WHEN antivirus360=1 AND clamav=1 THEN 1 ELSE 0 END) AS both_hits, "
-            "sum(CASE WHEN antivirus360=1 AND clamav=0 THEN 1 ELSE 0 END) AS only_a360, "
-            "sum(CASE WHEN antivirus360=0 AND clamav=1 THEN 1 ELSE 0 END) AS only_clam "
-            "FROM comparisons GROUP BY run_id, target "
-            "ORDER BY created_at DESC LIMIT ?",
-            (limit,),
-        ).fetchall()
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT run_id, target, min(created_at) AS created_at, count(*) AS files, "
+                "sum(CASE WHEN antivirus360=1 AND clamav=1 THEN 1 ELSE 0 END) AS both_hits, "
+                "sum(CASE WHEN antivirus360=1 AND clamav=0 THEN 1 ELSE 0 END) AS only_a360, "
+                "sum(CASE WHEN antivirus360=0 AND clamav=1 THEN 1 ELSE 0 END) AS only_clam "
+                "FROM comparisons GROUP BY run_id, target "
+                "ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
         return [dict(row) for row in rows]
 
     def prune_comparisons(self, days: int = 180, now: float | None = None) -> int:
@@ -291,11 +293,11 @@ class StateStore:
     def prune_file_cache(self, exists: Callable[[str], bool] | None = None) -> int:
         """Elimina entradas de la caché cuyo archivo ya no existe en disco."""
         check = exists or os.path.exists
-        rows = self._connection.execute("SELECT path FROM file_cache").fetchall()
-        stale = [row["path"] for row in rows if not check(row["path"])]
-        if not stale:
-            return 0
         with self._lock:
+            rows = self._connection.execute("SELECT path FROM file_cache").fetchall()
+            stale = [row["path"] for row in rows if not check(row["path"])]
+            if not stale:
+                return 0
             self._connection.executemany(
                 "DELETE FROM file_cache WHERE path = ?", [(path,) for path in stale]
             )
@@ -303,9 +305,10 @@ class StateStore:
         return len(stale)
 
     def list_comparison_rows(self, run_id: str, limit: int = 1000) -> list[dict[str, Any]]:
-        rows = self._connection.execute(
-            "SELECT * FROM comparisons WHERE run_id = ? ORDER BY id LIMIT ?", (run_id, limit)
-        ).fetchall()
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT * FROM comparisons WHERE run_id = ? ORDER BY id LIMIT ?", (run_id, limit)
+            ).fetchall()
         out: list[dict[str, Any]] = []
         for row in rows:
             item = dict(row)
@@ -335,9 +338,10 @@ class StateStore:
             return int(row["id"]) if row else 0
 
     def list_hashes(self, limit: int = 200) -> list[dict[str, Any]]:
-        rows = self._connection.execute(
-            "SELECT * FROM hash_blacklist ORDER BY created_at DESC LIMIT ?", (limit,)
-        ).fetchall()
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT * FROM hash_blacklist ORDER BY created_at DESC LIMIT ?", (limit,)
+            ).fetchall()
         return [dict(row) for row in rows]
 
     def remove_hash(self, row_id: int) -> bool:
@@ -349,14 +353,16 @@ class StateStore:
             return bool(cursor.rowcount)
 
     def hashes(self) -> set[str]:
-        rows = self._connection.execute("SELECT sha256 FROM hash_blacklist").fetchall()
+        with self._lock:
+            rows = self._connection.execute("SELECT sha256 FROM hash_blacklist").fetchall()
         return {row["sha256"] for row in rows}
 
     def hash_sizes(self) -> set[int]:
         """Tamaños aprendidos: pre-filtro barato antes de leer un archivo saltado."""
-        rows = self._connection.execute(
-            "SELECT DISTINCT size FROM hash_blacklist WHERE size > 0"
-        ).fetchall()
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT DISTINCT size FROM hash_blacklist WHERE size > 0"
+            ).fetchall()
         return {int(row["size"]) for row in rows}
 
     # -- whitelist ---------------------------------------------------------
@@ -387,15 +393,16 @@ class StateStore:
         }
 
     def list_whitelist(self, site: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
-        if site:
-            rows = self._connection.execute(
-                "SELECT * FROM whitelist WHERE site = ? ORDER BY created_at DESC LIMIT ?",
-                (site, limit),
-            ).fetchall()
-        else:
-            rows = self._connection.execute(
-                "SELECT * FROM whitelist ORDER BY created_at DESC LIMIT ?", (limit,)
-            ).fetchall()
+        with self._lock:
+            if site:
+                rows = self._connection.execute(
+                    "SELECT * FROM whitelist WHERE site = ? ORDER BY created_at DESC LIMIT ?",
+                    (site, limit),
+                ).fetchall()
+            else:
+                rows = self._connection.execute(
+                    "SELECT * FROM whitelist ORDER BY created_at DESC LIMIT ?", (limit,)
+                ).fetchall()
         out = []
         for row in rows:
             item = dict(row)
@@ -426,9 +433,10 @@ class StateStore:
 
     def is_whitelisted(self, path: str, sha256: str, rule_id: str) -> bool:
         """True when path+content (or path alone) and rule_id match a whitelist entry."""
-        rows = self._connection.execute(
-            "SELECT sha256, rule_ids FROM whitelist WHERE path = ?", (path,)
-        ).fetchall()
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT sha256, rule_ids FROM whitelist WHERE path = ?", (path,)
+            ).fetchall()
         for row in rows:
             if row["sha256"] and row["sha256"] != sha256:
                 continue
@@ -441,15 +449,16 @@ class StateStore:
         return False
 
     def list_incidents(self, site: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
-        if site:
-            rows = self._connection.execute(
-                "SELECT * FROM incidents WHERE site = ? ORDER BY created_at DESC LIMIT ?",
-                (site, limit),
-            ).fetchall()
-        else:
-            rows = self._connection.execute(
-                "SELECT * FROM incidents ORDER BY created_at DESC LIMIT ?", (limit,)
-            ).fetchall()
+        with self._lock:
+            if site:
+                rows = self._connection.execute(
+                    "SELECT * FROM incidents WHERE site = ? ORDER BY created_at DESC LIMIT ?",
+                    (site, limit),
+                ).fetchall()
+            else:
+                rows = self._connection.execute(
+                    "SELECT * FROM incidents ORDER BY created_at DESC LIMIT ?", (limit,)
+                ).fetchall()
         out = []
         for row in rows:
             item = dict(row)

@@ -115,7 +115,13 @@ if [ -n "${A360_WEBSHIELD_LISTEN:-}" ] && [ -n "${A360_WEBSHIELD_BACKEND:-}" ]; 
   SHIELD_EXTRA=""
   [ "${A360_WEBSHIELD_SECURE:-0}" = "1" ] && SHIELD_EXTRA="--cookie-secure"
   [ "${A360_WEBSHIELD_TRUST_PROXY:-0}" = "1" ] && SHIELD_EXTRA="$SHIELD_EXTRA --trust-proxy"
-  sed -e "s|/opt/antivirus360/daemon/.venv/bin/python|$VENV/bin/python|g" \
+  # El paquete antivirus360 no se instala en el venv: se expone por PYTHONPATH,
+  # igual que en antivirus360d.service, para que `-m antivirus360` funcione.
+  if ! PYTHONPATH="$ROOT/daemon/src" "$VENV/bin/python" -c 'import antivirus360, antivirus360.webshield' 2>/dev/null; then
+    echo "a360: aviso: el venv de WebShield no puede importar antivirus360; revisa $ROOT/daemon/src" >&2
+  fi
+  sed -e "s|^\[Service\]$|[Service]\nEnvironment=PYTHONPATH=$ROOT/daemon/src|" \
+      -e "s|/opt/antivirus360/daemon/.venv/bin/python|$VENV/bin/python|g" \
       -e "s|/opt/antivirus360|$ROOT|g" \
       -e "s|--listen 127.0.0.1:8081|--listen $A360_WEBSHIELD_LISTEN|g" \
       -e "s|--backend 127.0.0.1:8080|--backend $A360_WEBSHIELD_BACKEND|g" \
@@ -124,6 +130,60 @@ if [ -n "${A360_WEBSHIELD_LISTEN:-}" ] && [ -n "${A360_WEBSHIELD_BACKEND:-}" ]; 
   systemctl daemon-reload
   systemctl enable --now antivirus360-webshield >/dev/null
   echo "WebShield Nivel B activo en $A360_WEBSHIELD_LISTEN -> $A360_WEBSHIELD_BACKEND"
+fi
+
+# Defensas complementarias: ModSecurity (WAF), Fail2ban y Snuffleupagus.
+# Solo se escriben configuraciones; si el paquete no está instalado se avisa y
+# se continúa. No se reinician servicios: se indica cómo recargarlos.
+MODSEC_DIR=/etc/httpd/modsecurity.d
+if [ -f "$SRC/rules/modsecurity/antivirus360.conf" ] \
+   && { [ -d "$MODSEC_DIR" ] \
+        || { command -v httpd >/dev/null 2>&1 \
+             && httpd -M 2>/dev/null | grep -q 'security2_module'; }; }; then
+  install -d -m 0755 "$MODSEC_DIR"
+  install -m 0644 "$SRC/rules/modsecurity/antivirus360.conf" \
+      "$MODSEC_DIR/antivirus360.conf"
+  echo "ModSecurity: reglas en $MODSEC_DIR/antivirus360.conf (recarga httpd para aplicarlas)."
+else
+  echo "a360: aviso: ModSecurity no está instalado; se omiten sus reglas" >&2
+fi
+
+if [ -d /etc/fail2ban ]; then
+  install -d -m 0755 /etc/fail2ban/filter.d /etc/fail2ban/jail.d
+  install -m 0644 "$SRC/deploy/fail2ban/filter.d/antivirus360-modsec.conf" \
+      /etc/fail2ban/filter.d/antivirus360-modsec.conf
+  install -m 0644 "$SRC/deploy/fail2ban/jail.d/99-antivirus360.local" \
+      /etc/fail2ban/jail.d/99-antivirus360.local
+  echo "Fail2ban: filtro y jail instalados (recarga fail2ban para aplicarlos)."
+else
+  echo "a360: aviso: Fail2ban no está instalado; se omite su configuración" >&2
+fi
+
+SNUFFLE_SRC="$SRC/rules/snuffleupagus/antivirus360.rules"
+SNUFFLE_FILE="$SECRET_DIR/snuffleupagus.rules"
+SNUFFLE_READY=0
+if command -v php >/dev/null 2>&1 \
+   && php -m 2>/dev/null | grep -qi snuffleupagus; then
+  SNUFFLE_READY=1
+elif compgen -G '/etc/php.d/*snuffle*' >/dev/null 2>&1; then
+  SNUFFLE_READY=1
+fi
+if [ -f "$SNUFFLE_SRC" ] && [ "$SNUFFLE_READY" -eq 1 ]; then
+  # Clave única por servidor: se conserva entre ejecuciones para no invalidar
+  # las cookies/HMAC que ya emitió el módulo.
+  SP_KEY=$(awk -F'"' '/^sp\.global\.secret_key\("/ { print $2; exit }' \
+           "$SNUFFLE_FILE" 2>/dev/null) || SP_KEY=""
+  if ! printf '%s' "$SP_KEY" | grep -Eq '^[0-9a-fA-F]{64}$'; then
+    SP_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
+  fi
+  {
+    printf 'sp.global.secret_key("%s");\n' "$SP_KEY"
+    sed '/^# sp\.global\.secret_key("CAMBIAR_POR_32_BYTES_ALEATORIOS");/d' "$SNUFFLE_SRC"
+  } > "$SNUFFLE_FILE"
+  chmod 0600 "$SNUFFLE_FILE"
+  echo "Snuffleupagus: reglas en $SNUFFLE_FILE; añade sp.configuration_file=$SNUFFLE_FILE al php.ini."
+else
+  echo "a360: aviso: Snuffleupagus no está instalado; se omiten sus reglas" >&2
 fi
 
 # Timers: escaneo semanal (A360), comparación mensual (A360+ClamAV) y salud.

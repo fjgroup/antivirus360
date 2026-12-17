@@ -18,7 +18,7 @@
 
 **Antivirus360** es una plataforma de seguridad modular y de código abierto diseñada específicamente para cubrir las brechas entre **ApisCP** (nativo) y soluciones comerciales como **Imunify360** o **cPGuard**, evitando el acoplamiento a licencias cerradas y riesgos de cadena de suministro de terceros.
 
-El pilar central y diferenciador del sistema es la **limpieza quirúrgica automatizada**: en lugar de mover archivos legítimos infectados (como `wp-config.php`, `index.php`, `functions.php` o plantillas de Joomla/Laravel) a cuarentena —lo que deja el sitio web caído con errores HTTP 500—, Antivirus360 analiza el **Árbol de Sintaxis Abstracta (AST)**, extirpa únicamente los nodos o inyecciones maliciosas, verifica la sintaxis resultante y conserva intacta la aplicación del cliente.
+El pilar central y diferenciador del sistema es la **limpieza quirúrgica automatizada**: en lugar de mover archivos legítimos infectados (como `wp-config.php`, `index.php`, `functions.php` o plantillas de Joomla/Moodle/Laravel) a cuarentena —lo que deja el sitio web caído con errores HTTP 500—, Antivirus360 analiza el **Árbol de Sintaxis Abstracta (AST)**, extirpa únicamente los nodos o inyecciones maliciosas, verifica la sintaxis resultante y conserva intacta la aplicación del cliente.
 
 ---
 
@@ -42,8 +42,8 @@ El pilar central y diferenciador del sistema es la **limpieza quirúrgica automa
 Se adopta una arquitectura **híbrida especializada**, utilizando cada lenguaje donde ofrece mayor fiabilidad y menor riesgo de errores:
 
 1. **Plano de Control y Orquestación — Python 3.9+ (3.11+ recomendado):**
-   - Demonio principal (`antivirus360d`) gestionado por `systemd` con `FastAPI` / `asyncio` sobre **Unix Domain Socket**.
-   - Ecosistema maduro para seguridad: `yara-python`, cálculo de entropía de Shannon, heurísticas, escaneo de bases de datos (`pymysql`), colas asíncronas y comunicación con `fanotify` (`pyfanotify` / `ctypes`).
+   - Demonio principal (`antivirus360d`) gestionado por `systemd` con un servidor `asyncio` JSON-lines sobre **Unix Domain Socket** (`/.socket/antivirus360/daemon.sock`).
+   - Ecosistema maduro para seguridad: `yara-python`, cálculo de entropía de Shannon, heurísticas, escaneo de bases de datos (`PyMySQL`), cola de debounce y comunicación con `fanotify` mediante `ctypes`.
    - Fácil de mantener, auditar, probar con `pytest` y empaquetar en un entorno virtual aislado (`/opt/antivirus360/venv`).
 2. **Motor de Limpieza Quirúrgica PHP — PHP CLI + `nikic/php-parser`:**
    - Un parser escrito en regex o en otro lenguaje falla ante la gramática real de PHP (heredocs, etiquetas cortas `<?=`, PHP embebido en HTML, cierres omitidos `?>`, namespaces).
@@ -61,9 +61,9 @@ Se adopta una arquitectura **híbrida especializada**, utilizando cada lenguaje 
 
 | Documento | Descripción |
 | :--- | :--- |
-| [01-arquitectura-general.md](./01-arquitectura-general.md) | Topología del sistema, integración con BoxFS (`fst` vs `shadow`) de ApisCP, modelo de seguridad multi-tenant, IPC y estructura de directorios en el VPS. |
-| [02-motor-limpieza-quirurgica.md](./02-motor-limpieza-quirurgica.md) | Diseño detallado del pipeline de detección, restauración por checksums CMS, extirpación AST con `nikic/php-parser`, limpieza de HTML/JS/`.htaccess`, BDs y Vault de rollback. |
-| [03-defensa-proactiva-waf-webshield.md](./03-defensa-proactiva-waf-webshield.md) | Monitoreo en tiempo real (`fanotify`), defensa PHP en vivo (`Snuffleupagus`), WAF con Virtual Patching y mitigación de bots tipo WebShield. |
-| [04-integracion-apiscp.md](./04-integracion-apiscp.md) | Diseño del módulo PHP para ApisCP (`Module_Skeleton`), autenticación multi-tenant por `siteXX`, ícono en sidebar y vistas Blade para cliente/admin. |
+| [01-arquitectura-general.md](./01-arquitectura-general.md) | Topología del sistema, integración con BoxFS (`fst` vs `shadow`) de ApisCP, modelo de seguridad multi-tenant, IPC por socket + HMAC y estructura de directorios en el VPS. |
+| [02-motor-limpieza-quirurgica.md](./02-motor-limpieza-quirurgica.md) | Diseño detallado del pipeline de detección, verificación de integridad de WordPress/Joomla/Moodle/Laravel, extirpación AST con `nikic/php-parser`, limpieza de HTML/JS/`.htaccess`, escaneo de BDs y Vault con `patch.diff`, cuarentena y rollback de archivos y filas. |
+| [03-defensa-proactiva-waf-webshield.md](./03-defensa-proactiva-waf-webshield.md) | Watchdog en tiempo real (`fanotify`), defensa PHP en vivo (`Snuffleupagus`), WAF con Virtual Patching y mitigación de bots tipo WebShield. |
+| [04-integracion-apiscp.md](./04-integracion-apiscp.md) | Módulo PHP para ApisCP (`Module_Skeleton`), autenticación multi-tenant por `siteXX`, sobre HMAC fail-closed con `panel.secret`, ícono en sidebar y vistas Blade para cliente/admin. |
 | [05-plan-implementacion-y-entorno-lab.md](./05-plan-implementacion-y-entorno-lab.md) | Roadmap por fases, configuración del laboratorio VirtualBox (`192.168.1.101`), inventario exacto de librerías/paquetes y estrategia de pruebas seguras. |
 | [06-yara.md](./06-yara.md) | Guía práctica de YARA: cómo la usa A360, anatomía de una regla, ejemplos, pruebas, despliegue y buenas prácticas. |

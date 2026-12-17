@@ -20,6 +20,7 @@ from typing import Any
 
 from .. import __version__
 from ..compare import _clamav_scan as clamav_scan
+from ..compare import _clamav_scan_many as clamav_scan_many
 from ..core import StateStore
 from ..db import restore_snapshot_from_source
 from ..notifications import (
@@ -37,6 +38,7 @@ from ..vault import Vault, VaultError, apply_removal
 from ..watchdog import Monitor
 
 MAX_REQUEST = 1024 * 1024
+MAX_DIFF = 512 * 1024
 MAX_COMPARE_FILES = 3000
 COMPARE_CORPUS = Path("/var/lib/antivirus360/corpus")
 
@@ -51,6 +53,9 @@ class DaemonConfig:
     socket_group: str | None = "root"
     watch_paths: tuple[Path, ...] = ()
     watch_debounce: float = 0.15
+    # Si está activo, el watchdog aplica la misma limpieza segura que `clean`
+    # (extirpación AST de alta confianza o cuarentena) en tiempo real.
+    watch_remediate: bool = False
     panel_user: str = "apnscp"
     vault_dir: Path = Path("/var/lib/antivirus360/vault")
     # Retención del historial de comparaciones A360 vs ClamAV (0 = sin límite).
@@ -58,7 +63,7 @@ class DaemonConfig:
     # Cada cuánto se purga en segundo plano (0 = solo al arrancar y a mano).
     prune_interval: float = 86400.0
     # Secreto compartido para firmar las peticiones del panel y del CLI.
-    # Si el archivo no existe, el daemon acepta peticiones sin firma.
+    # Fail-closed: sin secreto configurado el daemon rechaza toda petición.
     secret_file: Path = Path("/etc/antivirus360/panel.secret")
     # Correo del administrador para avisos de detecciones nuevas.
     notify_file: Path = Path("/etc/antivirus360/notify.json")
@@ -86,6 +91,14 @@ class Daemon:
         self._refresh_hash_blacklist()
 
     # -- protocol ----------------------------------------------------------
+    def authenticate(self, raw: dict[str, Any]) -> dict[str, Any]:
+        """Verifica el sobre HMAC. Fail-closed: sin secreto no hay peticiones."""
+        if not self._secret:
+            raise EnvelopeError(
+                "el daemon no tiene secreto compartido configurado; peticiones sin firma rechazadas"
+            )
+        return open_envelope(raw, self._secret, self._replay)
+
     def dispatch(self, request: dict[str, Any], peer_uid: int) -> dict[str, Any]:
         command = str(request.get("cmd", ""))
         if command == "ping":
@@ -246,6 +259,34 @@ class Daemon:
             except (VaultError, OSError, RuntimeError) as exc:
                 return {"ok": False, "error": str(exc)}
             return {"ok": True, "data": {"incident_id": incident_id, "path": str(target)}}
+        if command == "vault_diff":
+            incident_id = request.get("incident_id")
+            site = request.get("site")
+            if not isinstance(incident_id, str) or not incident_id:
+                return {"ok": False, "error": "falta incident_id"}
+            try:
+                entry = self.vault.load(incident_id)
+            except VaultError as exc:
+                return {"ok": False, "error": str(exc)}
+            if isinstance(site, str) and site:
+                if not self._authorized_for_site(site, peer_uid) or entry.site != site:
+                    return {"ok": False, "error": "no autorizado"}
+            elif peer_uid != 0 and not self._is_panel(peer_uid):
+                return {"ok": False, "error": "site requerido"}
+            patch = entry.directory / "patch.diff"
+            try:
+                diff = patch.read_text(encoding="utf-8", errors="replace")
+            except OSError as exc:
+                return {"ok": False, "error": f"no se pudo leer el diff: {exc}"}
+            return {
+                "ok": True,
+                "data": {
+                    "incident_id": incident_id,
+                    "path": entry.metadata.get("path", ""),
+                    "diff": diff[:MAX_DIFF],
+                    "truncated": len(diff) > MAX_DIFF,
+                },
+            }
         if command == "whitelist_add":
             path = request.get("path")
             site = request.get("site")
@@ -254,19 +295,20 @@ class Daemon:
             if not isinstance(site, str) or not site:
                 return {"ok": False, "error": "site requerido"}
             resolved = SitePathResolver(self.scanner.config.virtual_root).resolve(path)
-            if resolved.site != site:
+            if resolved.site != site or not self._authorized_for_site(site, peer_uid):
                 return {"ok": False, "error": "no autorizado"}
             digest = request.get("sha256")
             if digest is None:
                 digest = _file_sha256(Path(path))
-            if not isinstance(digest, str) or not digest:
+            if not isinstance(digest, str) or not _valid_sha256(digest):
                 return {"ok": False, "error": "no se pudo leer el archivo para calcular su hash"}
+            digest = digest.lower()
             rule_ids = request.get("rule_ids") or []
             if not isinstance(rule_ids, list):
                 return {"ok": False, "error": "rule_ids inválido"}
             note = str(request.get("note", ""))[:200]
             row = self.state.add_whitelist(
-                path=str(Path(path).resolve()),
+                path=self._canonical_path(path),
                 site=site,
                 sha256=digest,
                 rule_ids=[str(rule) for rule in rule_ids],
@@ -369,6 +411,16 @@ class Daemon:
         if self._watch_thread is not None:
             self._watch_thread.join(timeout=3)
 
+    def _canonical_path(self, path: str | Path) -> str:
+        """Ruta en la vista fst/ para que whitelist, caché e incidentes coincidan.
+
+        fanotify y los escaneos pueden ver el mismo archivo como shadow/ o fst/.
+        """
+        try:
+            return str(SitePathResolver(self.scanner.config.virtual_root).resolve(path).view)
+        except OSError:
+            return str(path)
+
     def _on_watch_event(self, path: Path) -> None:
         try:
             data = path.read_bytes()
@@ -376,7 +428,8 @@ class Daemon:
         except OSError:
             return
         digest = hashlib.sha256(data).hexdigest()
-        if self.state.get_cached(str(path), digest, __version__) is not None:
+        canonical = self._canonical_path(path)
+        if self.state.get_cached(canonical, digest, __version__) is not None:
             with self._watch_lock:
                 self._watch_counts["cached"] += 1
             return
@@ -384,7 +437,7 @@ class Daemon:
         findings = result.findings
         verdict = "infected" if findings else "clean"
         self.state.put_cache(
-            str(path),
+            canonical,
             digest,
             stat_result.st_size,
             stat_result.st_mtime_ns,
@@ -398,15 +451,15 @@ class Daemon:
             remaining = [
                 finding
                 for finding in findings
-                if not self.state.is_whitelisted(str(path), digest, finding.rule_id)
+                if not self.state.is_whitelisted(canonical, digest, finding.rule_id)
             ]
             if not remaining:
                 with self._watch_lock:
                     self._watch_counts["whitelisted"] += 1
                 return
-            site = SitePathResolver().resolve(path).site
+            site = SitePathResolver(self.scanner.config.virtual_root).resolve(path).site
             incident = self._record_incident(
-                path=str(path),
+                path=canonical,
                 action=result.recommended_action.value,
                 severity=result.max_severity.value,
                 rule_ids=[finding.rule_id for finding in remaining],
@@ -415,6 +468,14 @@ class Daemon:
             )
             if incident is not None:
                 self._notify_incidents([incident])
+            if self.config.watch_remediate:
+                if site and not self._acquire_scan(site):
+                    return
+                try:
+                    self._clean_path(path, site)
+                finally:
+                    if site:
+                        self._release_scan(site)
 
     def _site_webroots(self) -> list[tuple[str, Path]]:
         return site_webroots(self.scanner.config.virtual_root)
@@ -429,10 +490,11 @@ class Daemon:
                     yield path
 
     def _whitelisted_findings(self, result: Any) -> list[Any]:
+        canonical = self._canonical_path(result.path)
         return [
             finding
             for finding in result.findings
-            if not self.state.is_whitelisted(result.path, result.sha256, finding.rule_id)
+            if not self.state.is_whitelisted(canonical, result.sha256, finding.rule_id)
         ]
 
     def _compare_sites(self) -> dict[str, Any]:
@@ -585,10 +647,11 @@ class Daemon:
         for result in report.results:
             if not result.findings:
                 continue
+            canonical = self._canonical_path(result.path)
             result.findings = [
                 finding
                 for finding in result.findings
-                if not self.state.is_whitelisted(result.path, result.sha256, finding.rule_id)
+                if not self.state.is_whitelisted(canonical, result.sha256, finding.rule_id)
             ]
 
     def _clean_path(self, path: Path, site: str) -> dict[str, Any]:
@@ -639,7 +702,7 @@ class Daemon:
                 record["incident_id"] = entry.incident_id
                 applied.append(record)
                 # El archivo ya no está: los incidentes del path dejan de aplicar.
-                self.state.clear_incidents(str(result.path), site)
+                self.state.clear_incidents(self._canonical_path(result.path), site)
                 continue
             if not ranges:
                 continue
@@ -668,7 +731,7 @@ class Daemon:
             # El incidente detectado ya no aplica: se reemplaza por lo que quede.
             remaining = self.scanner.scan(Path(result.path))
             self._apply_whitelist(remaining)
-            self.state.clear_incidents(str(result.path), site)
+            self.state.clear_incidents(self._canonical_path(result.path), site)
             self._record_report_incidents(remaining, site)
         return {"ok": True, "data": {"applied": applied, "skipped": skipped, "errors": errors}}
 
@@ -686,6 +749,7 @@ class Daemon:
         run_id: str = "",
     ) -> dict[str, Any] | None:
         """Registra un incidente y lo devuelve solo si es nuevo (para avisar una vez)."""
+        path = self._canonical_path(path)
         row_id, created = self.state.record_incident_event(
             path=path,
             action=action,
@@ -769,12 +833,15 @@ class Daemon:
         site: str,
         new_incidents: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        """Pasa ClamAV por los mismos archivos y registra sus detecciones."""
+        """Pasa ClamAV por los mismos archivos (un proceso por lote) y registra sus detecciones."""
         hits: list[dict[str, Any]] = []
-        for result in report.results[:MAX_COMPARE_FILES]:
-            if result.error:
-                continue
-            detected, detail = clamav_scan(Path(result.path), "clamdscan", 120.0)
+        results = [result for result in report.results[:MAX_COMPARE_FILES] if not result.error]
+        paths = [Path(result.path) for result in results]
+        detections = (
+            clamav_scan_many(paths, "clamdscan", 120.0 + len(paths) * 2.0) if paths else {}
+        )
+        for result in results:
+            detected, detail = detections.get(str(Path(result.path)), (False, ""))
             if not detected:
                 continue
             rule_ids = _clamav_rule_ids(detail)
@@ -859,12 +926,11 @@ class Daemon:
                 if not isinstance(request, dict):
                     await _send(writer, {"ok": False, "error": "se esperaba un objeto JSON"})
                     continue
-                if self._secret:
-                    try:
-                        request = open_envelope(request, self._secret, self._replay)
-                    except EnvelopeError as exc:
-                        await _send(writer, {"ok": False, "error": str(exc)})
-                        continue
+                try:
+                    request = self.authenticate(request)
+                except EnvelopeError as exc:
+                    await _send(writer, {"ok": False, "error": str(exc)})
+                    continue
                 command = request.get("cmd")
                 if command in {"scan", "compare_sites"}:
                     response = await asyncio.to_thread(self.dispatch, request, peer_uid)
@@ -923,6 +989,13 @@ def _file_sha256(path: Path) -> str | None:
         return digest.hexdigest()
     except OSError:
         return None
+
+
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+
+
+def _valid_sha256(value: str) -> bool:
+    return len(value) == 64 and all(char in _HEX_DIGITS for char in value)
 
 
 def _rss_kb() -> int | None:

@@ -4,11 +4,14 @@ import sqlite3
 from pathlib import Path
 
 from antivirus360.core import StateStore
-from antivirus360.watchdog import DebounceQueue, Monitor, parse_events
+from antivirus360.watchdog import DebounceQueue, Monitor, default_predicate, parse_events
 from antivirus360.watchdog.fanotify import (
     EVENT_HEADER,
     FAN_CLOSE_WRITE,
+    FAN_MODIFY,
+    FAN_MOVED_TO,
     FAN_Q_OVERFLOW,
+    interesting_event,
     mount_points_under,
 )
 
@@ -150,3 +153,39 @@ def test_monitor_run_dispatches_debounced(tmp_path: Path) -> None:
 
     assert seen == [target.resolve()]
     assert source.closed is False  # fuente inyectada: la cierra quien la creó
+
+
+def test_monitor_run_dispatches_immediately_without_debounce(tmp_path: Path) -> None:
+    root = tmp_path / "web"
+    root.mkdir()
+    target = root / "a.php"
+    target.write_text("<?php", encoding="utf-8")
+
+    class AutoClock:
+        def __init__(self) -> None:
+            self.value = 0.0
+
+        def __call__(self) -> float:
+            self.value += 0.1
+            return self.value
+
+    source = FakeSource([[str(target)], []])
+    seen: list[Path] = []
+    monitor = Monitor([root], seen.append, debounce=0.0, clock=AutoClock())
+
+    monitor.run(source, duration=1.0)
+
+    assert seen == [target.resolve()]
+
+
+def test_interesting_event_covers_rename_and_writes() -> None:
+    assert interesting_event(FAN_CLOSE_WRITE)
+    assert interesting_event(FAN_MOVED_TO)
+    assert not interesting_event(FAN_MODIFY)
+    assert not interesting_event(FAN_Q_OVERFLOW)
+
+
+def test_default_predicate_covers_php_variants_and_images() -> None:
+    for name in ("shell.php5", "shell.php7", "shell.php8", "payload.phar", "logo.jpg", "x.svg"):
+        assert default_predicate(Path(name)), name
+    assert not default_predicate(Path("readme.txt"))

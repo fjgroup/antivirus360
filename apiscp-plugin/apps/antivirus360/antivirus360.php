@@ -19,6 +19,55 @@ class Page extends Page_Container
     }
 
     /**
+     * Fin de una acción POST: redirige (POST-Redirect-GET) si el framework lo
+     * permite y, si no, vuelve a renderizar el panel.
+     */
+    private function finish()
+    {
+        $url = \Template_Engine::app('antivirus360');
+        if (function_exists('redirect')) {
+            return \redirect($url);
+        }
+        return $this->index();
+    }
+
+    /**
+     * Defensa en profundidad: las acciones administrativas exigen rol admin,
+     * aunque el módulo ya aplique sus propios privilegios.
+     */
+    private function requireAdmin(): bool
+    {
+        if (\UCard::get()->is('admin')) {
+            return true;
+        }
+        error('esta acción requiere una cuenta de administrador');
+        return false;
+    }
+
+    /**
+     * Diff de una copia del Vault (patch.diff) para revisarlo antes de restaurar.
+     *
+     * @return array<string, mixed>
+     */
+    public function getPatch(): array
+    {
+        $incidentId = (string) ($_GET['incident'] ?? '');
+        if ($incidentId === '') {
+            return [];
+        }
+        $result = \cmd('antivirus360_vault_diff', $incidentId);
+        if (!is_array($result) || isset($result['error'])) {
+            return [
+                'incident_id' => $incidentId,
+                'error' => is_array($result)
+                    ? ($result['error'] ?? 'error desconocido')
+                    : 'daemon no disponible',
+            ];
+        }
+        return $result;
+    }
+
+    /**
      * @return array<string, mixed>
      */
     public function getStatus(): array
@@ -77,7 +126,7 @@ class Page extends Page_Container
         $incidentId = (string) ($_POST['incident_id'] ?? '');
         if ($incidentId === '') {
             error('falta el identificador del incidente');
-            return $this->index();
+            return $this->finish();
         }
         $result = \cmd('antivirus360_restore', $incidentId);
         if (is_array($result) && !isset($result['error'])) {
@@ -85,7 +134,7 @@ class Page extends Page_Container
         } elseif (is_array($result) && isset($result['error'])) {
             error('No se pudo restaurar: %s', $result['error']);
         }
-        return $this->index();
+        return $this->finish();
     }
 
     /**
@@ -96,7 +145,7 @@ class Page extends Page_Container
         $id = (int) ($_POST['id'] ?? 0);
         if ($id <= 0) {
             error('incidente inválido');
-            return $this->index();
+            return $this->finish();
         }
         $result = \cmd('antivirus360_whitelist', $id);
         if (is_array($result) && !isset($result['error'])) {
@@ -104,7 +153,7 @@ class Page extends Page_Container
         } elseif (is_array($result) && isset($result['error'])) {
             error('No se pudo añadir a la lista blanca: %s', $result['error']);
         }
-        return $this->index();
+        return $this->finish();
     }
 
     /**
@@ -115,7 +164,7 @@ class Page extends Page_Container
         $id = (int) ($_POST['id'] ?? 0);
         if ($id <= 0) {
             error('entrada inválida');
-            return $this->index();
+            return $this->finish();
         }
         $result = \cmd('antivirus360_whitelist_remove', $id);
         if (is_array($result) && !isset($result['error'])) {
@@ -123,7 +172,7 @@ class Page extends Page_Container
         } elseif (is_array($result) && isset($result['error'])) {
             error('No se pudo eliminar: %s', $result['error']);
         }
-        return $this->index();
+        return $this->finish();
     }
 
     /**
@@ -184,6 +233,9 @@ class Page extends Page_Container
      */
     public function notifySettings()
     {
+        if (!$this->requireAdmin()) {
+            return $this->finish();
+        }
         $email = trim((string) ($_POST['admin_email'] ?? ''));
         $enabled = !empty($_POST['enabled']) ? 1 : 0;
         $result = \cmd('antivirus360_notify_save', $email, $enabled);
@@ -192,7 +244,7 @@ class Page extends Page_Container
         } elseif (is_array($result)) {
             info('Ajustes de avisos guardados: %s', (string) ($result['admin_email'] ?: 'sin correo'));
         }
-        return $this->index();
+        return $this->finish();
     }
 
     /**
@@ -200,13 +252,16 @@ class Page extends Page_Container
      */
     public function notifyTest()
     {
+        if (!$this->requireAdmin()) {
+            return $this->finish();
+        }
         $result = \cmd('antivirus360_notify_test');
         if (is_array($result) && isset($result['error'])) {
             error('No se pudo enviar el correo de prueba: %s', $result['error']);
         } elseif (is_array($result) && !empty($result['sent'])) {
             info('Correo de prueba enviado por %s.', (string) ($result['via'] ?? 'MTA local'));
         }
-        return $this->index();
+        return $this->finish();
     }
 
     /**
@@ -228,10 +283,13 @@ class Page extends Page_Container
      */
     public function learn()
     {
+        if (!$this->requireAdmin()) {
+            return $this->finish();
+        }
         $path = (string) ($_POST['path'] ?? '');
         if ($path === '') {
             error('falta la ruta de la muestra');
-            return $this->index();
+            return $this->finish();
         }
         $result = \cmd('antivirus360_learn_hash', $path);
         if (is_array($result) && isset($result['error'])) {
@@ -242,7 +300,7 @@ class Page extends Page_Container
                 substr((string) ($result['sha256'] ?? ''), 0, 12)
             );
         }
-        return $this->index();
+        return $this->finish();
     }
 
     /**
@@ -250,10 +308,13 @@ class Page extends Page_Container
      */
     public function unlearn()
     {
+        if (!$this->requireAdmin()) {
+            return $this->finish();
+        }
         $id = (int) ($_POST['id'] ?? 0);
         if ($id <= 0) {
             error('entrada inválida');
-            return $this->index();
+            return $this->finish();
         }
         $result = \cmd('antivirus360_unlearn_hash', $id);
         if (is_array($result) && isset($result['error'])) {
@@ -261,7 +322,7 @@ class Page extends Page_Container
         } elseif (is_array($result)) {
             info('Aprendizaje eliminado.');
         }
-        return $this->index();
+        return $this->finish();
     }
 
     /**
@@ -269,6 +330,9 @@ class Page extends Page_Container
      */
     public function verify()
     {
+        if (!$this->requireAdmin()) {
+            return $this->finish();
+        }
         $result = \cmd('antivirus360_compare_sites');
         if (is_array($result) && isset($result['error'])) {
             error('No se pudo verificar: %s', $result['error']);
@@ -281,7 +345,7 @@ class Page extends Page_Container
                 (int) ($result['both'] ?? 0)
             );
         }
-        return $this->index();
+        return $this->finish();
     }
 
     /**
@@ -292,10 +356,10 @@ class Page extends Page_Container
         $id = (int) ($_POST['id'] ?? 0);
         if ($id <= 0) {
             error('incidente inválido');
-            return $this->index();
+            return $this->finish();
         }
         \cmd('antivirus360_clean', $id);
-        return $this->index();
+        return $this->finish();
     }
 
     /**
@@ -303,13 +367,16 @@ class Page extends Page_Container
      */
     public function uninstall()
     {
+        if (!$this->requireAdmin()) {
+            return $this->finish();
+        }
         if (empty($_POST['confirm'])) {
             error('marca la casilla de confirmación para desinstalar');
-            return $this->index();
+            return $this->finish();
         }
         // false: el módulo ya dejó el motivo en el buffer de mensajes.
         \cmd('antivirus360_uninstall');
-        return $this->index();
+        return $this->finish();
     }
 
     /**
@@ -334,6 +401,6 @@ class Page extends Page_Container
             error('No se pudo completar el escaneo: %s', $result['error']);
         }
         // Si devolvió false, el módulo ya dejó el motivo en el buffer de mensajes.
-        return $this->index();
+        return $this->finish();
     }
 }

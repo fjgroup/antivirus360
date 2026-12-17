@@ -22,7 +22,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 COOKIE_NAME = "a360_shield"
 VERIFY_PATH = "/__a360/verify"
@@ -77,6 +77,7 @@ class ShieldConfig:
     trust_proxy: bool = False
     protected_paths: tuple[str, ...] = field(default_factory=lambda: DEFAULT_PROTECTED_PATHS)
     backend_timeout: float = 30.0
+    max_body_size: int = 1024 * 1024
 
     def validate(self) -> None:
         if not self.secret:
@@ -87,6 +88,8 @@ class ShieldConfig:
             raise ShieldError("los tiempos de validez deben ser positivos")
         if self.rate_limit < 1 or self.rate_window <= 0:
             raise ShieldError("el límite de tasa debe ser positivo")
+        if self.max_body_size < 1:
+            raise ShieldError("el tamaño máximo del cuerpo debe ser positivo")
 
 
 def _mac(secret: str, message: str) -> str:
@@ -167,8 +170,18 @@ def cookie_is_valid(
 
 
 def is_suspicious_path(target: str, protected_paths: tuple[str, ...]) -> bool:
-    lowered = target.lower()
-    return any(marker in lowered for marker in protected_paths)
+    """Compara la ruta ya decodificada para evitar evasiones con %2e, %00, etc."""
+    decoded = target
+    # Decodifica varias veces para cubrir doble codificación (%252e -> %2e -> .).
+    for _ in range(3):
+        candidate = unquote(decoded, errors="replace")
+        if candidate == decoded:
+            break
+        decoded = candidate
+    # Normaliza separadores y quita bytes nulos/controles que el backend podría truncar.
+    normalized = "".join(ch for ch in decoded.replace("\\", "/") if ch >= " " or ch == "\t")
+    lowered = normalized.lower()
+    return any(marker.lower() in lowered for marker in protected_paths)
 
 
 class RateLimiter:
@@ -399,13 +412,43 @@ class ShieldProxy:
                     jar[name.strip()] = value.strip()
                 return jar
 
-            def _read_body(self) -> bytes:
+            def _read_body(self) -> bytes | None:
+                """Lee el cuerpo respetando max_body_size; None si excede el límite."""
+                limit = shield.config.max_body_size
+                if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
+                    chunks: list[bytes] = []
+                    total = 0
+                    while True:
+                        line = self.rfile.readline(65536).strip()
+                        if not line:
+                            break
+                        try:
+                            size = int(line.split(b";", 1)[0], 16)
+                        except ValueError:
+                            return b""
+                        if size == 0:
+                            while True:  # descarta trailers
+                                trailer = self.rfile.readline(65536)
+                                if trailer in (b"\r\n", b"\n", b""):
+                                    break
+                            break
+                        total += size
+                        if total > limit:
+                            return None
+                        chunks.append(self.rfile.read(size))
+                        self.rfile.read(2)  # CRLF del fragmento
+                    return b"".join(chunks)
                 length = self.headers.get("Content-Length")
                 if length:
                     try:
-                        return self.rfile.read(int(length))
+                        size = int(length)
                     except ValueError:
                         return b""
+                    if size < 0:
+                        return b""
+                    if size > limit:
+                        return None
+                    return self.rfile.read(size)
                 return b""
 
             def _respond(self, status: int, body: bytes, headers: list[tuple[str, str]] | None = None) -> None:
@@ -426,13 +469,25 @@ class ShieldProxy:
                     self._verify(ip, parsed.query)
                     return
                 body = self._read_body()
+                if body is None:
+                    self.close_connection = True
+                    self._respond(
+                        413,
+                        b"WebShield: el cuerpo de la peticion es demasiado grande.",
+                        [
+                            ("Content-Type", "text/plain; charset=utf-8"),
+                            ("Cache-Control", "no-store"),
+                            ("Connection", "close"),
+                        ],
+                    )
+                    return
                 cookies = self._cookies()
                 cookie_ok = cookie_is_valid(config.secret, cookies.get(COOKIE_NAME, ""), ip=ip)
-                if cookie_ok:
-                    shield.limiter.allow(ip)
+                allowed = shield.limiter.allow(ip)
+                # La cookie PoW válida no exime del límite de tasa.
+                if cookie_ok and allowed:
                     self._proxy(target, body)
                     return
-                allowed = shield.limiter.allow(ip)
                 suspicious = is_suspicious_path(target, config.protected_paths)
                 if allowed and not suspicious:
                     self._proxy(target, body)
@@ -521,7 +576,9 @@ class ShieldProxy:
                             headers["Cookie"] = "; ".join(kept)
                         continue
                     headers[name] = value
-                headers["Host"] = f"{config.backend_host}:{config.backend_port}"
+                # Conserva el Host original para que Apache resuelva el VirtualHost
+                # correcto en despliegues multi-tenant.
+                headers["Host"] = self.headers.get("Host") or f"{config.backend_host}:{config.backend_port}"
                 headers["X-Forwarded-For"] = self._client_ip()
                 headers["X-Forwarded-Proto"] = "https" if config.cookie_secure else "http"
                 if body or self.command in {"POST", "PUT", "PATCH"}:

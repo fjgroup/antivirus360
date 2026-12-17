@@ -14,17 +14,16 @@ Este documento traza la hoja de ruta técnica para construir **Antivirus360** de
 ### 1.2. Dependencias Python (`/opt/antivirus360/venv`)
 | Librería | Propósito |
 | :--- | :--- |
-| `fastapi` + `uvicorn` | API interna de control sobre Unix Domain Socket (`/run/antivirus360/daemon.sock`) |
-| `pydantic` / `pydantic-settings` | Validación estricta de payloads IPC, rutas y configuración YAML |
-| `yara-python` | Motor de firmas de alta velocidad en memoria |
-| `pyfanotify` (o wrapper `ctypes` directo a syscall `fanotify`) | Monitoreo en tiempo real del kernel sobre `shadow/` |
-| `pymysql` | Conexión al socket local de MariaDB/MySQL para escaneo de BDs CMS |
-| `phpserialize` | Deserialización y re-serialización segura de datos PHP en `wp_options` / `wp_postmeta` |
-| `beautifulsoup4` + `lxml` | Limpieza quirúrgica de etiquetas `<script>`/`<iframe>` inyectadas en HTML/plantillas |
-| `tree-sitter` + `tree-sitter-javascript` | Detección estructural de inyecciones JS ofuscadas en archivos `.js` |
-| `httpx` | Descarga asíncrona de checksums oficiales de WordPress/Joomla y feeds de reglas |
-| `structlog` | Logging estructurado en JSON para auditoría e integración con UI |
-| `pytest` + `pytest-asyncio` | Pruebas unitarias y de regresión del motor de limpieza |
+| `asyncio` (stdlib) | Servidor JSON-lines sobre Unix Domain Socket (`/.socket/antivirus360/daemon.sock`) |
+| `sqlite3` (stdlib) | Estado en SQLite WAL (incidentes, caché, lista blanca, comparaciones) |
+| `ctypes` (stdlib) | Binding directo a `fanotify_init`/`fanotify_mark` del kernel |
+| `hashlib` / `difflib` (stdlib) | Hashes SHA-256 y generación de `patch.diff` del Vault |
+| `subprocess` (stdlib) | Comparador ClamAV (`clamscan` / `clamdscan --stream`) |
+| `yara-python` | Motor de firmas YARA (opcional; el escaneo sigue sin él) |
+| `PyMySQL` | Conexión a MariaDB/MySQL para escaneo de BDs de CMS |
+| `pytest` | Solo desarrollo: pruebas unitarias y de regresión del motor |
+
+> El parser/serializador de datos PHP es propio (`daemon/src/antivirus360/db/serialized.py`): no se usa `phpserialize` ni se instancian objetos.
 
 ### 1.3. Dependencias PHP (`/opt/antivirus360/php-ast-worker`)
 | Paquete Composer | Propósito |
@@ -99,18 +98,18 @@ flowchart LR
 
 > **Estado (13-dic-2026): completada y validada (79 tests en el laboratorio + prueba contra MariaDB 11.4).**
 > Entregado: Vault con snapshots comprimidos, metadatos, `patch.diff` y restauración; escritura atómica preservando permisos/propietario; CLI `clean` (simulación por defecto y `--apply` con snapshot previo y verificación de hash), `restore` y `vault`; verificación de WordPress por checksums oficiales (con caché offline) y restauración segura desde el paquete oficial; generación de manifiestos SHA-256 (`a360 manifest`) y auditoría de Joomla/Moodle (manifiesto) y Laravel (`composer.lock` vs `vendor/composer/installed.json`).
-> **Limpieza de BD (2C):** descubrimiento de credenciales desde `wp-config.php`, `configuration.php`, `config.php` y `.env`; parser/serializador PHP propio que **nunca instancia objetos**; escaneo de columnas TEXT con paginación por clave primaria; limpieza en simulación por defecto (`--apply` para escribir) con **snapshot de la fila en el Vault** y re-verificación del hash antes de escribir. La restauración de una fila es manual desde el snapshot (no hay rollback automático de BD todavía).
+> **Limpieza de BD (2C):** descubrimiento de credenciales desde `wp-config.php`, `configuration.php`, `config.php` y `.env`; parser/serializador PHP propio que **nunca instancia objetos**; escaneo de columnas TEXT con paginación por clave primaria; limpieza en simulación por defecto (`--apply` para escribir) con **snapshot de la fila en el Vault** y re-verificación del hash antes de escribir. La restauración de una fila ya es posible desde el panel o con `a360 restore <id>`: el daemon reconecta usando la ruta de configuración guardada en el snapshot y reescribe el valor original.
 - Implementar el **Vault** (`/var/lib/antivirus360/vault/`) con snapshot comprimido, generación de `patch.diff` y comando `a360 restore <incident_id>`.
 - Añadir verificador y restaurador de checksums oficiales de WordPress (`core` y `plugins`) y limpiador quirúrgico de `.htaccess` / HTML / JS.
-- Desarrollar el escáner/limpiador de MariaDB/MySQL con soporte seguro para datos PHP serializados (`phpserialize`) en `wp_options` y `wp_posts`.
+- Desarrollar el escáner/limpiador de MariaDB/MySQL con soporte seguro para datos PHP serializados (parser propio que nunca instancia objetos) en `wp_options` y `wp_posts`.
 
 ### Fase 3 — Demonio `antivirus360d` y Watchdog en Tiempo Real (Semana 6)
 
 > **Estado (13-dic-2026): pasos 1, 2 y 3 validados en el laboratorio (88 tests).**
 > Watchdog integrado dentro del demonio (`--watch /home/virtual`), métricas en `status` (`watchdog.stats`, `watchdog.results`, `memory_rss_kb`). Medido en la VM: **~29 MB RSS** del demonio, frente a 1.1 GB de `clamd`.
 > Entregado: caché de hashes e incidentes en SQLite WAL, cola de debounce, binding `fanotify` (`FAN_CLOSE_WRITE` sobre el montaje), filtro por raíz/extensión y comando `a360 watch` (`--no-scan`, `--duration`, `--state-db`); demonio `antivirus360d` con API JSON sobre Unix Socket (`ping`, `status`, `scan`, `incidents`, `shutdown`), control de acceso por `SO_PEERCRED` (root para operaciones privilegiadas), comandos `a360 daemon run|status` y unidad `deploy/systemd/antivirus360d.service` con hardening (`MemoryMax`, `ProtectSystem`, `ReadWritePaths`). Validado en `192.168.1.101`: eventos en tiempo real en `shadow/`, arranque real del demonio y consulta de estado por el socket. Pendiente: despliegue definitivo y empaquetado.
-- Convertir el CLI en un servicio `systemd` persistente con API FastAPI sobre Unix Socket (`/run/antivirus360/daemon.sock`) y base de datos SQLite WAL.
-- Implementar `antivirus360-watchdog` usando `fanotify` (`FAN_CLOSE_WRITE`) sobre `/home/virtual/site*/shadow/` con caché SHA-256 y cola con *debouncing*.
+- Convertir el CLI en un servicio `systemd` persistente con servidor `asyncio` JSON-lines sobre Unix Socket (`/.socket/antivirus360/daemon.sock`) y base de datos SQLite WAL.
+- Implementar `antivirus360-watchdog` usando `fanotify` (`FAN_CLOSE_WRITE` sobre los puntos de montaje bajo `/home/virtual`, incluidos los bind mounts por sitio) con caché SHA-256 y cola con *debouncing*.
 - Medir impacto en CPU/RAM/I/O en `192.168.1.101` durante una instalación masiva de plugins WordPress.
 
 ### Fase 4 — Defensa Proactiva, WAF y WebShield (Semanas 7–8)
@@ -119,7 +118,7 @@ flowchart LR
 > - **WAF/Virtual Patching:** reglas en `/etc/httpd/modsecurity.d/antivirus360.conf`, `httpd -t` OK. Prueba real: `/wp-content/uploads/evil.php` → **403**, ruta legítima → 404 sin bloqueo.
 > - **Snuffleupagus:** compilado e instalado contra PHP 8.4 (`/usr/lib64/20240924/snuffleupagus.so`). Validado: `system()` desde `wp-content/uploads/` se aborta; el mismo código fuera de uploads se ejecuta. Reglas en `rules/snuffleupagus/antivirus360.rules` (opciones agresivas como `unserialize_hmac`, `readonly_exec` y `global_strict` quedan opt-in).
 > - **WebShield Nivel A:** jaula Fail2ban `antivirus360-modsec` (`deploy/fail2ban/`) sobre Apache + firewalld/nftables. Filtro verificado contra líneas reales de ModSecurity; acción de baneo verificada en el ipset. Fail2ban ignora la IP local por diseño (`ignoreself`). CrowdSec no está instalado en el laboratorio (alternativa documentada).
-> - **Pendiente:** WebShield Nivel B (proxy con desafío JS Proof-of-Work) y despliegue en producción.
+> - **WebShield Nivel B:** implementado como proxy opt-in (`a360 webshield`, `daemon/src/antivirus360/webshield.py`) con desafío JS Proof-of-Work y cookie HMAC. Pendiente: conectarlo delante de Apache/TLS y ajustar umbrales en producción.
 > **Nota del laboratorio:** Apache estaba caído porque Passenger requería `libcgroup.so.2` y el sistema tiene la ABI 3; se resolvió con un enlace de compatibilidad `libcgroup.so.2 -> libcgroup.so.3` en `192.168.1.101`. Revisar este punto en el VPS de producción.
 - Compilar e integrar **Snuffleupagus** en las versiones PHP de ApisCP (iniciando en modo `.simulation()` para verificar 0 falsos positivos en WordPress/Joomla antes de pasar a `.drop()`).
 - Configurar el directorio drop-in de **Virtual Patching** en ModSecurity y el colector de logs para `antivirus360d`.
@@ -128,8 +127,8 @@ flowchart LR
 ### Fase 5 — Integración en Panel ApisCP (PHP + UI Cliente) (Semanas 9–10)
 
 > **Estado (13-dic-2026): UI validada en el panel real del laboratorio.**
-> Entregado: `Antivirus360_Module` (`Module_Skeleton`) con `status`, `incidents`, `scan` y `daemon_status` por `stream_socket_client` sobre `/.socket/antivirus360/daemon.sock`; autorización en el daemon por `SO_PEERCRED` (root, usuario del panel `apnscp`, o dueño del sitio) y bloqueo de un escaneo por sitio; app `apps/antivirus360/` con `Page`, `routes.php` (GET índice y POST de escaneo), `application.yml` y vista Blade; enlaces en `config/custom/templates/site.php` y `admin.php`.
-> Validado en `192.168.1.101` con sesión real del panel: el menú muestra Antivirus360, `/apps/antivirus360` renderiza estado del daemon e incidentes reales, el formulario de escaneo hace POST con CSRF y redirige, y el escaneo por `cpcmd` funciona sobre `mydomain.test`. El socket se expone en `/.socket` porque `/run` no es visible desde el jail del panel. Pendiente: mostrar el resultado del escaneo en la UI (flash), probar el botón en un panel de cliente con webroot real, y acciones de restaurar/whitelist.
+> Entregado: `Antivirus360_Module` (`Module_Skeleton`) que habla con el daemon por `stream_socket_client` sobre `/.socket/antivirus360/daemon.sock` con sobre HMAC-SHA256 (`panel.secret`, fail-closed) y autorización adicional por `SO_PEERCRED` (root, usuario del panel `apnscp`, o dueño del sitio) y bloqueo de un escaneo por sitio; app `apps/antivirus360/` con `Page`, `routes.php` (índice, escaneo, restauración, lista blanca, limpieza, verificador, hashes, avisos y desinstalación), `application.yml` y vista Blade; enlaces en `config/custom/templates/site.php` y `admin.php`.
+> Validado en `192.168.1.101` con sesión real del panel: el menú muestra Antivirus360, `/apps/antivirus360` renderiza estado del daemon e incidentes reales, el formulario de escaneo hace POST con CSRF y redirige, y el escaneo por `cpcmd` funciona sobre `mydomain.test`. El socket se expone en `/.socket` porque `/run` no es visible desde el jail del panel. Pendiente: repetir el ciclo final de reinstalación limpia y validar en un VPS real.
 - Escribir `Antivirus360_Module` (`Module_Skeleton`) en PHP con autenticación HMAC sobre Unix Socket y aislamiento estricto por `siteXX`.
 - Registrar el ícono y enlace en el sidebar de ApisCP (`config/custom/templates/site.php` y `admin.php`).
 - Construir las vistas Laravel Blade (`/apps/antivirus360`): Dashboard, Incidentes con visor de *diff*, Restauración en 1 clic, Gestión de Whitelist y Botón de Escaneo.

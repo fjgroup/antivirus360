@@ -1,6 +1,6 @@
 # Antivirus360
 
-Antivirus y **limpieza quirúrgica de malware web** para servidores [ApisCP](https://apiscp.com/). Detecta código malicioso en PHP, JavaScript, HTML y `.htaccess`, revisa la integridad de los CMS y sus bases de datos, y **repara sin tumbar el sitio**: extirpa solo el fragmento malicioso de un archivo legítimo (`wp-config.php`, `index.php`, `functions.php`, plantillas de Joomla/Laravel, etc.), valida que el PHP siga siendo correcto y guarda el original en un **Vault** con `diff` y restauración.
+Antivirus y **limpieza quirúrgica de malware web** para servidores [ApisCP](https://apiscp.com/). Detecta código malicioso en PHP, JavaScript, HTML y `.htaccess`, revisa la integridad de los CMS y sus bases de datos, y **repara sin tumbar el sitio**: extirpa solo el fragmento malicioso de un archivo legítimo (`wp-config.php`, `index.php`, `functions.php`, plantillas de Joomla/Moodle/Laravel, etc.), valida que el PHP siga siendo correcto y guarda el original en un **Vault** con `diff` y restauración.
 
 No reemplaza a ClamAV: es una **capa adicional** para el código web que ClamAV no cubre bien.
 

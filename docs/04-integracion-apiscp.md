@@ -13,17 +13,17 @@ sequenceDiagram
     actor User as Cliente ApisCP (site12)
     participant UI as Vista Blade (/apps/antivirus360)
     participant Mod as Antivirus360_Module (PHP)
-    participant Sock as Unix Socket (/run/antivirus360/daemon.sock)
+    participant Sock as Unix Socket (/.socket/antivirus360/daemon.sock)
     participant Daemon as antivirus360d (Python root)
 
     User->>UI: Abre "Antivirus360" en el Sidebar
     UI->>Mod: Llama $this->api->antivirus360_incidents()
-    Mod->>Mod: Obtiene $this->site_id y firma payload con ipc.key (HMAC-SHA256)
-    Mod->>Sock: POST /v1/incidents { site_id: "site12", role: "SITE", sig: "..." }
-    Sock->>Daemon: Valida firma HMAC y scope site12
-    Daemon-->>Mod: JSON con incidentes, diffs y estado de site12
+    Mod->>Mod: siteId() desde la sesión + sobre {q, ts, nonce, sig} con HMAC-SHA256 (panel.secret)
+    Mod->>Sock: JSON-lines por stream_socket_client()
+    Sock->>Daemon: Verifica HMAC, vigencia, nonce y SO_PEERCRED; aplica scope site12
+    Daemon-->>Mod: JSON {ok, data} con incidentes, Vault y estado de site12
     Mod-->>UI: Datos sanitizados para el cliente
-    UI-->>User: Renderiza tabla de incidentes, botón "Restaurar" y "Whitelist"
+    UI-->>User: Renderiza incidentes, Vault/diff, lista blanca y acciones
 ```
 
 ---
@@ -40,14 +40,22 @@ En ApisCP, todo método público que no inicia con `_` queda expuesto automátic
 
 | Método PHP | Comando `cpcmd` | Privilegio | Descripción |
 | :--- | :--- | :--- | :--- |
-| `status()` | `cpcmd -d dom.com antivirus360_status` | `SITE \| ADMIN` | Estado de protección del sitio (último escaneo, amenazas activas, modo WAF/Proactive). |
-| `scan($path = '')` | `cpcmd -d dom.com antivirus360_scan` | `SITE \| ADMIN` | Lanza un escaneo bajo demanda sobre el webroot del sitio o una subruta válida. |
-| `incidents($limit = 50)` | `cpcmd -d dom.com antivirus360_incidents` | `SITE \| ADMIN` | Lista archivos limpiados quirúrgicamente, en cuarentena o bloqueados por Snuffleupagus/WAF. |
-| `diff($incidentId)` | `cpcmd -d dom.com antivirus360_diff <id>` | `SITE \| ADMIN` | Devuelve el *patch diff* (qué código malicioso se extirpó) sin exponer otros sitios. |
-| `restore($incidentId)` | `cpcmd -d dom.com antivirus360_restore <id>` | `SITE \| ADMIN` | Restaura el archivo original desde el Vault (y opcionalmente lo agrega a whitelist). |
-| `whitelist_add($path)` | `cpcmd -d dom.com antivirus360_whitelist_add` | `SITE \| ADMIN` | Añade un archivo o regla WAF (`SecRuleRemoveById`) a la lista blanca del sitio. |
-| `whitelist_remove($id)` | `cpcmd -d dom.com antivirus360_whitelist_remove` | `SITE \| ADMIN` | Elimina una entrada de la lista blanca. |
-| `global_stats()` | `cpcmd antivirus360_global_stats` | `ADMIN` | Resumen global del servidor (solo administrador): top sitios atacados, carga del watchdog, versión de firmas. |
+| `status()` | `cpcmd -d dom.com antivirus360_status` | `SITE \| USER \| ADMIN` | Estado del daemon (versión, uptime, watchdog, memoria, capacidades). |
+| `incidents($limit = 50)` | `cpcmd -d dom.com antivirus360_incidents` | `SITE \| USER \| ADMIN` | Incidentes del sitio (o de todas las cuentas para el admin), con motor `a360`/`clamav`. |
+| `scan($path = '')` | `cpcmd -d dom.com antivirus360_scan` | `SITE \| ADMIN` | Escaneo bajo demanda del webroot o de una subruta canonicalizada dentro del sitio; además pasa ClamAV por los mismos archivos. |
+| `vault_list()` | `cpcmd -d dom.com antivirus360_vault_list` | `SITE \| USER \| ADMIN` | Copias restaurables del Vault del sitio (o de todas para el admin). |
+| `vault_diff($incidentId)` | `cpcmd -d dom.com antivirus360_vault_diff <id>` | `SITE \| USER \| ADMIN` | Devuelve el `patch.diff` de una copia (truncado a 512 KB). |
+| `restore($incidentId)` | `cpcmd -d dom.com antivirus360_restore <id>` | `SITE \| ADMIN` | Restaura un archivo o una fila de BD desde el Vault con verificación de hash. |
+| `whitelist($id)` | `cpcmd -d dom.com antivirus360_whitelist <id>` | `SITE` | Aprueba un incidente por ruta + hash (lista blanca). |
+| `whitelist_list()` | `cpcmd -d dom.com antivirus360_whitelist_list` | `SITE \| USER` | Entradas activas de la lista blanca del sitio. |
+| `whitelist_remove($id)` | `cpcmd -d dom.com antivirus360_whitelist_remove <id>` | `SITE` | Elimina una entrada de la lista blanca. |
+| `clean($id)` | `cpcmd -d dom.com antivirus360_clean <id>` | `SITE \| ADMIN` | Aplica la extirpación AST de alta confianza con copia previa en el Vault. |
+| `compare_sites()` | `cpcmd antivirus360_compare_sites` | `ADMIN` | Compara A360 y ClamAV sobre los archivos web de todos los sitios y guarda el historial. |
+| `comparison_runs()` / `comparison_rows($runId)` | `cpcmd antivirus360_comparison_runs` / `..._comparison_rows <run>` | `ADMIN` | Historial y filas de cada comparación. |
+| `learn_hash($path)` / `hash_blacklist()` / `unlearn_hash($id)` | `cpcmd antivirus360_learn_hash <path>` ... | `ADMIN` | Aprende/lista/olvida hashes SHA-256 marcados desde el panel. |
+| `daemon_status()` | `cpcmd antivirus360_daemon_status` | `ADMIN` | Estado global del daemon. |
+| `notify_settings()` / `notify_save($email, $enabled)` / `notify_test()` | `cpcmd antivirus360_notify_settings` ... | `ADMIN` | Consulta, guarda y prueba el correo de avisos. |
+| `uninstall()` | `cpcmd antivirus360_uninstall` | `ADMIN` | Programa la desinstalación vía daemon (conserva los datos). |
 
 ### 2.3. Seguridad del Puente PHP ↔ Python (`IPC`)
 - El módulo PHP **nunca** ejecuta comandos de shell (`exec`/`shell_exec`) como root ni lee directamente `/var/lib/antivirus360/`.
@@ -55,9 +63,11 @@ En ApisCP, todo método público que no inicia con `_` queda expuesto automátic
 - Cada petición incluye:
   - `site`: obtenido del contexto autenticado de ApisCP (`$this->site`), **nunca** de un parámetro enviado por el navegador del usuario.
   - La ruta a escanear se canonicaliza con `realpath` y debe quedar dentro de `/home/virtual/<site>/`.
-- El demonio Python valida `SO_PEERCRED`: root puede todo; el usuario del panel (`apnscp`) puede operar sobre cualquier sitio (el panel ya controla el servidor y aplica el aislamiento de sesión); un usuario de sitio solo sobre los sitios que le pertenecen.
+- **Sobre HMAC (implementado y fail-closed):** el módulo construye `{q, ts, nonce, sig}` donde `q` es el JSON interno, `ts` el timestamp Unix y `sig = HMAC-SHA256(ts.nonce.q, panel.secret)`. El daemon:
+  - rechaza toda petición si no tiene configurado el secreto (`/etc/antivirus360/panel.secret`), y el módulo hace lo mismo si el instalador no sustituyó el marcador;
+  - valida la firma en tiempo constante, la vigencia (±300 s) y el nonce (caché anti-replay);
+  - valida además `SO_PEERCRED`: root puede todo; el usuario del panel (`apnscp`) puede operar sobre cualquier sitio (el panel ya controla el servidor y aplica el aislamiento de sesión); un usuario de sitio solo sobre los sitios que le pertenecen.
 - El bloqueo por sitio impide dos escaneos simultáneos de la misma cuenta.
-- *(Pendiente de endurecimiento futuro: firma HMAC con secreto compartido entre módulo y daemon.)*
 
 ---
 
@@ -65,8 +75,7 @@ En ApisCP, todo método público que no inicia con `_` queda expuesto automátic
 
 ### 3.1. Registro del Ícono y Categoría en el Sidebar
 Siguiendo el sistema de plantillas personalizadas de ApisCP, se crea o extiende:
-- `/usr/local/apnscp/config/custom/templates/site.php` y `/usr/local/apnscp/config/custom/templates/menu/site.php` (verificados en el laboratorio para clientes)
-- El equivalente para administrador debe verificarse en `192.168.1.101` (en el laboratorio no existe `config/custom/templates/admin.php`).
+- `config/custom/templates/site.php` para clientes y `config/custom/templates/admin.php` para el administrador (las plantillas de referencia están en `deploy/apiscp/templates/`).
 
 ```php
 <?php
@@ -93,19 +102,24 @@ $templateClass->create_link(
 ### 3.2. Vistas Blade y Rutas de la App (`/apps/antivirus360`)
 Las vistas se ubican en `/usr/local/apnscp/apps/antivirus360/views/` (estructura verificada en el laboratorio: cada app tiene `application.yml`, `routes.php`, `<app>.php` y `views/*.blade.php`), utilizando el sistema de diseño nativo de ApisCP (Bootstrap / componentes del panel) para que luzca 100% nativo y responsivo.
 
-#### Secciones de la Interfaz del Cliente:
-1. **Resumen de Protección (Dashboard):**
-   - Estado en tiempo real (Activo / Escaneando).
-   - Tarjetas KPI: *Archivos Limpiados Quirúrgicamente*, *Ataques PHP/WAF Bloqueados (7 días)*, *Integridad CMS (WordPress/Joomla)*, *Último Escaneo*.
-   - Botón **"Escanear Sitio Ahora"** (con barra de progreso vía polling ligero a la API).
-2. **Historial de Incidentes y Limpieza Quirúrgica:**
-   - Tabla filtrable con: Fecha, Archivo (ruta relativa al webroot), Tipo de Amenaza (ej. `PHP.Backdoor.Eval`, `DB.Inject.SeoSpam`, `WAF.CVE-2024-XXXX`), Acción Tomada (`Limpiado Quirúrgicamente`, `Restaurado de Checksum`, `Cuarentena`, `Bloqueado`), y acciones:
-     - **Ver Diff:** Modal que muestra las líneas exactas extirpadas sin exponer datos sensibles.
-     - **Restaurar Backup:** Revierte el cambio desde el Vault si el usuario lo necesita.
-3. **Base de Datos y CMS:**
-   - Estado de checksums del core de WordPress/Joomla y alertas de tablas (`wp_options`, `wp_posts`, usuarios admin sospechosos).
-4. **Lista Blanca (Whitelist) & Reglas WAF:**
-   - Gestión de archivos/directorios excluidos del escáner y exclusiones puntuales de IDs ModSecurity en caso de falsos positivos.
+#### Secciones implementadas en la vista:
+1. **Estado del daemon:**
+   - Tarjetas con versión, tiempo activo, número de incidentes, estado del watchdog `fanotify` y memoria RSS.
+   - Botón **"Escanear mi sitio"** para cuentas de sitio (POST con CSRF).
+2. **Incidentes:**
+   - Agrupados por motor (`a360` y `clamav`), con ruta, severidad, reglas y acción recomendada.
+   - Acciones por incidente: ver diff del Vault, restaurar copia, aprobar en lista blanca y aplicar limpieza quirúrgica.
+3. **Vault y visor de `patch.diff`:**
+   - Copias restaurables con hash verificado; el diff se muestra antes de restaurar.
+4. **Lista blanca:**
+   - Entradas activas por ruta + hash + reglas y su eliminación.
+5. **Verificador A360 vs ClamAV (admin):**
+   - Ejecuta la comparación sobre todos los sitios, muestra historial de ejecuciones con filtro por fecha y las filas de cada una.
+6. **Avisos por correo (admin):**
+   - Consulta/guarda el correo del administrador, activa o desactiva los avisos y envía una prueba.
+7. **Hashes aprendidos (admin):**
+   - Lista los SHA-256 marcados como maliciosos y permite olvidarlos.
+8. **Desinstalación (admin):**
+   - Tarjeta con confirmación explícita que programa la desinstalación vía daemon conservando los datos.
 
-#### Vista Adicional del Administrador (`admin`):
-- Panel global multi-sitio: vista agregada de todos los `siteXX` con infecciones recientes, control del demonio (`antivirus360d`), estado de `fanotify` / `Snuffleupagus` / `CrowdSec`, actualización manual de reglas YARA/Virtual Patches y acciones masivas de escaneo.
+Las rutas POST de la app son `scan`, `restore`, `whitelist`, `whitelist-remove`, `clean`, `verify`, `learn`, `unlearn`, `notify-settings`, `notify-test` y `uninstall` (`apiscp-plugin/apps/antivirus360/routes.php`).

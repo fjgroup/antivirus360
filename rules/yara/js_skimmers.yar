@@ -56,6 +56,35 @@ rule A360_JS_Eval_Decode_Chain
         $a
 }
 
+rule A360_JS_Cloaking_Redirect
+{
+    meta:
+        description = "User-agent conditional redirect to an external site (cloaking)"
+        severity = "high"
+        remediation = "review"
+        family = "js_redirector"
+    strings:
+        $ua = /navigator\.(userAgent|platform|languages)/ nocase
+        $bot = /\b(Googlebot|bingbot|YandexBot|Baiduspider|bot|crawler|spider)\b/ nocase
+        // Asignación real a location (no una constante llamada DEFAULT_LOCATION).
+        $loc = /\b(window\.)?location(\.href)?\s*=\s*['"]https?:\/\// nocase
+    condition:
+        $loc and ($ua or $bot)
+}
+
+rule A360_JS_Eval_FromCharCode
+{
+    meta:
+        description = "eval of a String.fromCharCode payload"
+        severity = "high"
+        remediation = "review"
+        family = "js_obfuscation"
+    strings:
+        $a = /eval\s*\(\s*String\.fromCharCode\s*\(/ nocase
+    condition:
+        $a
+}
+
 rule A360_JS_Crypto_Miner
 {
     meta:

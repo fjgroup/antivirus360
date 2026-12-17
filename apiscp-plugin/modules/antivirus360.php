@@ -24,6 +24,7 @@ class Antivirus360_Module extends Module_Skeleton
         'incidents' => PRIVILEGE_SITE | PRIVILEGE_USER | PRIVILEGE_ADMIN,
         'scan' => PRIVILEGE_SITE | PRIVILEGE_ADMIN,
         'vault_list' => PRIVILEGE_SITE | PRIVILEGE_USER | PRIVILEGE_ADMIN,
+        'vault_diff' => PRIVILEGE_SITE | PRIVILEGE_USER | PRIVILEGE_ADMIN,
         'whitelist_list' => PRIVILEGE_SITE | PRIVILEGE_USER,
         'restore' => PRIVILEGE_SITE | PRIVILEGE_ADMIN,
         'whitelist' => PRIVILEGE_SITE,
@@ -125,6 +126,22 @@ class Antivirus360_Module extends Module_Skeleton
     }
 
     /**
+     * Diff (patch.diff) de una copia del Vault, para revisarlo antes de restaurar.
+     */
+    public function vault_diff(string $incidentId): array|false
+    {
+        if (preg_match('/^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$/', $incidentId) !== 1) {
+            return error('identificador de incidente inválido');
+        }
+        $site = $this->siteId();
+        $params = ['incident_id' => $incidentId];
+        if ($site !== '') {
+            $params['site'] = $site;
+        }
+        return $this->daemon('vault_diff', $params);
+    }
+
+    /**
      * Marca como falso positivo un incidente (lista blanca por ruta + hash + reglas).
      */
     public function whitelist(int $id): array|false
@@ -134,18 +151,27 @@ class Antivirus360_Module extends Module_Skeleton
             return error('la lista blanca requiere una cuenta de sitio');
         }
         $incidents = $this->daemon('incidents', ['site' => $site, 'limit' => 500]);
-        if (!is_array($incidents)) {
-            return error('no se pudieron leer los incidentes');
+        if (!is_array($incidents) || isset($incidents['error'])) {
+            return error(
+                'no se pudieron leer los incidentes: %s',
+                is_array($incidents) ? ($incidents['error'] ?? 'error desconocido') : 'daemon no disponible'
+            );
         }
         foreach ($incidents as $incident) {
             if ((int) ($incident['id'] ?? 0) === $id) {
                 // Sin filtro de reglas: se aprueba ese contenido exacto (ruta + hash).
                 // Las reglas evolucionan y un falso positivo no debe reaparecer con otra regla.
-                return $this->daemon('whitelist_add', [
+                $params = [
                     'path' => (string) ($incident['path'] ?? ''),
                     'site' => $site,
                     'rule_ids' => [],
-                ]);
+                ];
+                // Hash del momento de la detección: evita aprobar contenido cambiado (TOCTOU).
+                $digest = (string) ($incident['sha256'] ?? '');
+                if (preg_match('/^[0-9a-fA-F]{64}$/', $digest) === 1) {
+                    $params['sha256'] = $digest;
+                }
+                return $this->daemon('whitelist_add', $params);
             }
         }
         return error('incidente no encontrado');
@@ -187,8 +213,11 @@ class Antivirus360_Module extends Module_Skeleton
             $params['site'] = $site;
         }
         $incidents = $this->daemon('incidents', $params);
-        if (!is_array($incidents)) {
-            return error('no se pudieron leer los incidentes');
+        if (!is_array($incidents) || isset($incidents['error'])) {
+            return error(
+                'no se pudieron leer los incidentes: %s',
+                is_array($incidents) ? ($incidents['error'] ?? 'error desconocido') : 'daemon no disponible'
+            );
         }
         $target = null;
         foreach ($incidents as $incident) {
@@ -341,22 +370,22 @@ class Antivirus360_Module extends Module_Skeleton
      */
     private function daemon(string $command, array $params = []): array|false
     {
+        $secret = self::HMAC_SECRET;
+        if ($secret === '' || $secret === '__A360_HMAC_SECRET__') {
+            // Fail-closed: sin secreto no se envían peticiones sin firma.
+            return error('el secreto HMAC del panel no está configurado; reinstala el plugin');
+        }
         $inner = json_encode(['cmd' => $command] + $params, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         if ($inner === false) {
             return error('no se pudo serializar la petición al daemon');
         }
-        $secret = self::HMAC_SECRET;
-        if ($secret !== '' && $secret !== '__A360_HMAC_SECRET__') {
-            $ts = time();
-            $nonce = bin2hex(random_bytes(16));
-            $sig = hash_hmac('sha256', $ts . '.' . $nonce . '.' . $inner, $secret);
-            $payload = json_encode(
-                ['q' => $inner, 'ts' => $ts, 'nonce' => $nonce, 'sig' => $sig],
-                JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
-            );
-        } else {
-            $payload = $inner;
-        }
+        $ts = time();
+        $nonce = bin2hex(random_bytes(16));
+        $sig = hash_hmac('sha256', $ts . '.' . $nonce . '.' . $inner, $secret);
+        $payload = json_encode(
+            ['q' => $inner, 'ts' => $ts, 'nonce' => $nonce, 'sig' => $sig],
+            JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
+        );
         if ($payload === false) {
             return error('no se pudo serializar la petición al daemon');
         }

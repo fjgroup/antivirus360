@@ -327,3 +327,39 @@ def _clamav_scan(path: Path, clamscan: str, timeout: float) -> tuple[bool, str]:
     detected = process.returncode == 1 or "FOUND" in output
     detail = next((line.strip() for line in output.splitlines() if "FOUND" in line), "")
     return detected, detail
+
+
+CLAMAV_BATCH = 200
+
+
+def _clamav_scan_many(
+    paths: list[Path], clamscan: str, timeout: float
+) -> dict[str, tuple[bool, str]]:
+    """Escanea varios archivos con un solo proceso de ClamAV por lote.
+
+    Lanzar un proceso por archivo durante un escaneo completo cuesta mucho más
+    que el propio análisis; se trocea para no exceder el límite de argumentos.
+    """
+    results: dict[str, tuple[bool, str]] = {str(path): (False, "") for path in paths}
+    stream = Path(clamscan).name.startswith("clamdscan")
+    for start in range(0, len(paths), CLAMAV_BATCH):
+        chunk = paths[start : start + CLAMAV_BATCH]
+        args = [clamscan, "--no-summary", "--stdout"]
+        if stream:
+            args.append("--stream")
+        args.extend(str(path) for path in chunk)
+        try:
+            process = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            for path in chunk:
+                results[str(path)] = (False, f"ClamAV no disponible: {exc}")
+            continue
+        output = (process.stdout or "") + (process.stderr or "")
+        for line in output.splitlines():
+            if "FOUND" not in line:
+                continue
+            location, _, _detail = line.partition(": ")
+            key = location.strip()
+            if key in results:
+                results[key] = (True, line.strip())
+    return results

@@ -10,7 +10,13 @@ from typing import Callable, Protocol
 from .debounce import DebounceQueue
 from .fanotify import FanotifySource
 
-INTERESTING_SUFFIXES = {".php", ".phtml", ".inc", ".js", ".html", ".htm"}
+INTERESTING_SUFFIXES = {
+    ".php", ".php3", ".php4", ".php5", ".php7", ".php8",
+    ".phtml", ".phar", ".inc", ".module",
+    ".js", ".html", ".htm", ".svg",
+    # Un archivo de imagen puede llevar PHP incrustado (php_disguised).
+    ".jpg", ".jpeg", ".png", ".gif", ".webp", ".ico", ".bmp",
+}
 INTERESTING_NAMES = {".htaccess", ".user.ini"}
 
 
@@ -89,7 +95,9 @@ class Monitor:
                 if deadline is not None:
                     timeout = min(timeout, max(0.0, deadline - now))
                 for path in event_source.read(timeout):
-                    self.handle(path)
+                    # handle() ya vacía la cola de listos: hay que despacharlos.
+                    for ready in self.handle(path):
+                        self.callback(ready)
         finally:
             if own_source:
                 event_source.close()

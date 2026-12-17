@@ -156,6 +156,37 @@ rule A360_PHP_Known_Webshell_Markers
         2 of them
 }
 
+rule A360_PHP_Cloaking_Redirect
+{
+    meta:
+        description = "External redirect conditioned on client identity (cloaking)"
+        severity = "high"
+        remediation = "review"
+        family = "redirector"
+    strings:
+        // Cloaking: decide según IP, país o user-agent del visitante...
+        $client = /_SERVER\s*\[\s*['"](REMOTE_ADDR|HTTP_USER_AGENT|HTTP_REFERER|HTTP_X_FORWARDED_FOR|HTTP_CF_IPCOUNTRY|HTTP_CF_CONNECTING_IP)['"]\s*\]/ nocase
+        // ...y manda a otro dominio.
+        $location = /header\s*\(\s*['"]\s*Location\s*:\s*https?:\/\// nocase
+    condition:
+        $client and $location
+}
+
+rule A360_PHP_Static_Command_Execution
+{
+    meta:
+        description = "OS command execution with a hardcoded shell command"
+        severity = "high"
+        remediation = "review"
+        family = "webshell"
+    strings:
+        // Comandos típicos de reconocimiento/exfiltración en una webshell.
+        // Se exige el nombre completo del comando: exec('git ...') no dispara.
+        $cmd = /(system|shell_exec|passthru|popen|proc_open|exec)\s*\(\s*['"](id|whoami|uname|wget|curl|chmod|chown|rm|cat|nc|bash|sh|powershell)(\s|['"])/ nocase
+    condition:
+        $cmd
+}
+
 rule A360_PHP_Disguised_In_Image
 {
     meta:
