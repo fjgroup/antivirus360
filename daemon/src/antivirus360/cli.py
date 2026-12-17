@@ -176,6 +176,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="días que se conservan snapshots del Vault ya restaurados/aplicados (0 = sin límite)",
     )
     daemon_run.add_argument(
+        "--waf-log",
+        action="append",
+        type=Path,
+        default=None,
+        help="log de ModSecurity/Snuffleupagus a leer (repetible; por defecto /var/log/httpd/error_log)",
+    )
+    daemon_run.add_argument(
+        "--waf-auto-ban",
+        action="store_true",
+        help="banea en Fail2ban las IPs públicas de eventos graves (opt-in)",
+    )
+    daemon_run.add_argument(
         "--secret-file",
         type=Path,
         default=Path("/etc/antivirus360/panel.secret"),
@@ -990,6 +1002,8 @@ def _run_daemon(args: argparse.Namespace) -> int:
         vault_retention_days=args.vault_retention_days,
         secret_file=args.secret_file,
         notify_file=args.notify_file,
+        waf_logs=tuple(args.waf_log) if args.waf_log else DaemonConfig.waf_logs,
+        waf_auto_ban=args.waf_auto_ban,
     )
     try:
         run_daemon(daemon_config, scanner)

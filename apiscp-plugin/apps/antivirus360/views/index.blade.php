@@ -447,6 +447,47 @@
     </div>
 </div>
 
+@php $waf = $Page->getWafEvents(); @endphp
+@if (!empty($waf['events']))
+    <div class="card mt-3">
+        <div class="card-header d-flex justify-content-between align-items-center">
+            <span><i class="fa fa-fire"></i> Eventos WAF</span>
+            <span class="badge badge-secondary">{{ $waf['count'] ?? 0 }}</span>
+        </div>
+        <div class="card-body p-0">
+            <div class="table-responsive">
+                <table class="table table-sm mb-0">
+                    <thead>
+                        <tr>
+                            <th>Fecha</th>
+                            <th>Motor</th>
+                            <th>Regla</th>
+                            <th>IP</th>
+                            <th>Sitio</th>
+                            <th>Ruta</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (($waf['events'] ?? []) as $event)
+                            <tr class="small">
+                                <td>{{ date('Y-m-d H:i', (int) ($event['created_at'] ?? 0)) }}</td>
+                                <td>{{ $event['source'] ?? '' }}</td>
+                                <td>
+                                    {{ $event['rule_id'] ?? '' }}
+                                    <span class="text-muted">{{ $event['severity'] ?? '' }}</span>
+                                </td>
+                                <td>{{ $event['ip'] ?? '' }}</td>
+                                <td>{{ $event['site'] ?? '' }}</td>
+                                <td class="text-break">{{ $event['uri'] ?? '' }}</td>
+                            </tr>
+                        @endforeach
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+@endif
+
 <div class="card mt-3">
     <div class="card-header">
         <i class="fa fa-database"></i> CMS y base de datos

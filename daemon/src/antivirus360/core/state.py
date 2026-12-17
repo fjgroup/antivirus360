@@ -69,6 +69,20 @@ CREATE TABLE IF NOT EXISTS comparisons (
 );
 CREATE INDEX IF NOT EXISTS idx_comparisons_run ON comparisons(run_id, id);
 CREATE INDEX IF NOT EXISTS idx_comparisons_created ON comparisons(created_at);
+CREATE TABLE IF NOT EXISTS waf_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    fingerprint TEXT NOT NULL UNIQUE,
+    source TEXT NOT NULL,
+    rule_id TEXT NOT NULL,
+    ip TEXT NOT NULL DEFAULT '',
+    site TEXT NOT NULL DEFAULT '',
+    uri TEXT NOT NULL DEFAULT '',
+    severity TEXT NOT NULL DEFAULT 'medium',
+    detail TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_waf_events_site ON waf_events(site, created_at);
+CREATE INDEX IF NOT EXISTS idx_waf_events_created ON waf_events(created_at);
 """
 
 
@@ -289,6 +303,78 @@ class StateStore:
             )
             self._connection.commit()
             return int(cursor.rowcount or 0)
+
+    # -- WAF events --------------------------------------------------------
+    def add_waf_event(
+        self,
+        *,
+        fingerprint: str,
+        source: str,
+        rule_id: str,
+        ip: str = "",
+        site: str = "",
+        uri: str = "",
+        severity: str = "medium",
+        detail: str = "",
+        created_at: float | None = None,
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            cursor = self._connection.execute(
+                "INSERT OR IGNORE INTO waf_events "
+                "(fingerprint, source, rule_id, ip, site, uri, severity, detail, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    fingerprint,
+                    source,
+                    rule_id,
+                    ip,
+                    site,
+                    uri,
+                    severity,
+                    detail,
+                    time.time() if created_at is None else created_at,
+                ),
+            )
+            self._connection.commit()
+            if cursor.rowcount == 0:
+                return None
+            row = self._connection.execute(
+                "SELECT * FROM waf_events WHERE id = ?", (cursor.lastrowid,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_waf_events(self, site: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        query = "SELECT * FROM waf_events"
+        params: list[Any] = []
+        if site:
+            query += " WHERE site = ?"
+            params.append(site)
+        query += " ORDER BY created_at DESC, id DESC LIMIT ?"
+        params.append(max(1, limit))
+        with self._lock:
+            rows = self._connection.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def count_waf_events(self, site: str | None = None) -> int:
+        query = "SELECT COUNT(*) FROM waf_events"
+        params: tuple[Any, ...] = ()
+        if site:
+            query += " WHERE site = ?"
+            params = (site,)
+        with self._lock:
+            row = self._connection.execute(query, params).fetchone()
+        return int(row[0]) if row else 0
+
+    def prune_waf_events(self, days: int) -> int:
+        if days <= 0:
+            return 0
+        cutoff = time.time() - days * 86400
+        with self._lock:
+            cursor = self._connection.execute(
+                "DELETE FROM waf_events WHERE created_at < ?", (cutoff,)
+            )
+            self._connection.commit()
+        return cursor.rowcount
 
     def prune_file_cache(self, exists: Callable[[str], bool] | None = None) -> int:
         """Elimina entradas de la caché cuyo archivo ya no existe en disco."""

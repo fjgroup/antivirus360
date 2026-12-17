@@ -41,6 +41,7 @@ class Antivirus360_Module extends Module_Skeleton
         'unlearn_hash' => PRIVILEGE_ADMIN,
         'daemon_status' => PRIVILEGE_ADMIN,
         'host_audit' => PRIVILEGE_ADMIN,
+        'waf_events' => PRIVILEGE_SITE | PRIVILEGE_ADMIN,
         'notify_settings' => PRIVILEGE_ADMIN,
         'notify_save' => PRIVILEGE_ADMIN,
         'notify_test' => PRIVILEGE_ADMIN,
@@ -351,6 +352,19 @@ class Antivirus360_Module extends Module_Skeleton
     public function unlearn_hash(int $id): array|false
     {
         return $this->daemon('unlearn_hash', ['id' => $id]);
+    }
+
+    /**
+     * Eventos WAF (ModSecurity A360 y Snuffleupagus) del sitio o de todo el servidor.
+     */
+    public function waf_events(int $limit = 100): array|false
+    {
+        $site = $this->siteId();
+        $params = ['limit' => max(1, min($limit, 500))];
+        if ($site !== '') {
+            $params['site'] = $site;
+        }
+        return $this->daemon('waf_events', $params);
     }
 
     /**

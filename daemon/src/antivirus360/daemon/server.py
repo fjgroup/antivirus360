@@ -33,6 +33,7 @@ from ..core import StateStore
 from ..db import apply_findings, discover_databases, restore_snapshot_from_source, scan_database
 from ..db.backend import PymysqlDatabase
 from ..hostaudit import run_host_audit
+from ..waf import DEFAULT_LOGS, collect_events, ingest_events, site_domains
 from ..notifications import (
     NotifyConfig,
     is_valid_email,
@@ -76,6 +77,7 @@ BLOCKING_COMMANDS = frozenset(
         "db_scan",
         "db_apply",
         "host_audit",
+        "waf_events",
     }
 )
 COMPARE_CORPUS = Path("/var/lib/antivirus360/corpus")
@@ -107,6 +109,9 @@ class DaemonConfig:
     secret_file: Path = Path("/etc/antivirus360/panel.secret")
     # Correo del administrador para avisos de detecciones nuevas.
     notify_file: Path = Path("/etc/antivirus360/notify.json")
+    # Telemetría WAF: logs de ModSecurity/Snuffleupagus y baneo automático opt-in.
+    waf_logs: tuple[Path, ...] = DEFAULT_LOGS
+    waf_auto_ban: bool = False
 
 
 class Daemon:
@@ -481,6 +486,32 @@ class Daemon:
                     }
                 )
             return {"ok": True, "data": payload}
+        if command == "waf_events":
+            site = request.get("site")
+            if isinstance(site, str) and site:
+                if not self._authorized_for_site(site, peer_uid):
+                    return {"ok": False, "error": "no autorizado"}
+            elif peer_uid != 0 and not self._is_panel(peer_uid):
+                return {"ok": False, "error": "no autorizado"}
+            try:
+                limit = min(max(1, int(request.get("limit", 100))), 500)
+            except (TypeError, ValueError):
+                limit = 100
+            summary: dict[str, Any] = {"new": 0, "banned": []}
+            if request.get("ingest", True):
+                domains = site_domains(self.scanner.config.virtual_root)
+                events = collect_events(self.config.waf_logs, domains)
+                summary = ingest_events(
+                    self.state, events, auto_ban=self.config.waf_auto_ban
+                )
+            return {
+                "ok": True,
+                "data": {
+                    "events": self.state.list_waf_events(site or None, limit),
+                    "count": self.state.count_waf_events(site or None),
+                    "ingest": summary,
+                },
+            }
         if command == "host_audit":
             if peer_uid != 0 and not self._is_panel(peer_uid):
                 return {"ok": False, "error": "no autorizado"}
@@ -757,7 +788,8 @@ class Daemon:
             vault = self.vault.prune(
                 self.config.vault_retention_days, require_resolved=True
             )
-        return {"comparisons": comparisons, "cache": cache, "vault": vault}
+        waf = self.state.prune_waf_events(self.config.retention_days)
+        return {"comparisons": comparisons, "cache": cache, "vault": vault, "waf": waf}
 
     async def _prune_loop(self) -> None:
         interval = self.config.prune_interval

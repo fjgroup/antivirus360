@@ -107,6 +107,17 @@ class Page extends Page_Container
     }
 
     /**
+     * Eventos WAF recientes (ModSecurity A360 / Snuffleupagus).
+     *
+     * @return array<string, mixed>
+     */
+    public function getWafEvents(): array
+    {
+        $result = \cmd('antivirus360_waf_events');
+        return is_array($result) && !isset($result['error']) ? $result : [];
+    }
+
+    /**
      * @return list<array<string, mixed>>
      */
     public function getWhitelist(): array

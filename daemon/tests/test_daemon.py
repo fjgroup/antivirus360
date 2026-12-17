@@ -614,6 +614,29 @@ def test_scan_with_clamav_batches_all_files(tmp_path: Path, monkeypatch) -> None
         daemon.state.close()
 
 
+def test_waf_events_ingests_modsec_log(tmp_path: Path) -> None:
+    line = (
+        "[Thu Dec 17 12:00:00.123456 2026] [security2:error] [pid 1:tid 2] "
+        "[client 203.0.113.5:54321] ModSecurity: Access denied with code 403 (phase 2). "
+        '[id "900001"] [msg "A360-900001"] [hostname "www.ejemplo.test"] '
+        '[uri "/wp-content/uploads/evil.php"]'
+    )
+    log = tmp_path / "error_log"
+    log.write_text(line + "\n", encoding="utf-8")
+    daemon = _daemon(tmp_path)
+    daemon.config.waf_logs = (log,)
+    try:
+        assert not daemon.dispatch({"cmd": "waf_events"}, peer_uid=1000)["ok"]
+        response = daemon.dispatch({"cmd": "waf_events"}, peer_uid=0)
+        assert response["ok"], response
+        assert response["data"]["count"] == 1
+        assert response["data"]["events"][0]["rule_id"] == "900001"
+        second = daemon.dispatch({"cmd": "waf_events"}, peer_uid=0)
+        assert second["data"]["ingest"]["new"] == 0
+    finally:
+        daemon.state.close()
+
+
 def test_host_audit_requires_privilege(tmp_path: Path) -> None:
     daemon = _daemon(tmp_path)
     try:
