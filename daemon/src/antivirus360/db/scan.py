@@ -7,6 +7,9 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable, Iterator, Protocol
 
+import ipaddress
+from urllib.parse import urlsplit
+
 from ..models import Severity
 from .serialized import SerializationError, looks_serialized, map_strings, serialize, unserialize
 
@@ -184,6 +187,8 @@ def scan_database(
     progress: Callable[[str], None] | None = None,
 ) -> list[DbFinding]:
     findings: list[DbFinding] = []
+    # siteurl/home de WordPress vistos en la pasada, para cruzarlos al final.
+    wp_urls: dict[str, tuple[str, str, str, dict[str, Any]]] = {}
     for table in tables or database.tables():
         if progress:
             progress(table)
@@ -205,6 +210,67 @@ def scan_database(
                 finding = analyze_value(table, column, keys, value)
                 if finding is not None:
                     findings.append(finding)
+            option_name = row.get("option_name")
+            option_value = row.get("option_value")
+            if (
+                isinstance(option_name, str)
+                and option_name in {"siteurl", "home"}
+                and isinstance(option_value, str)
+                and option_value
+                and "option_value" in row
+            ):
+                wp_urls.setdefault(
+                    option_name, (table, "option_value", option_value, keys)
+                )
+    findings.extend(_wordpress_url_findings(wp_urls))
+    return findings
+
+
+def _url_host(value: str) -> str:
+    try:
+        return urlsplit(value).hostname or ""
+    except ValueError:
+        return ""
+
+
+def _wordpress_url_findings(
+    wp_urls: dict[str, tuple[str, str, str, dict[str, Any]]],
+) -> list[DbFinding]:
+    """Detecta secuestro de las URL de WordPress (siteurl vs home o IP directa)."""
+    findings: list[DbFinding] = []
+
+    def add(rule: str, severity: Severity, item: tuple[str, str, str, dict[str, Any]]) -> None:
+        table, column, value, keys = item
+        findings.append(
+            DbFinding(
+                table=table,
+                column=column,
+                keys=keys,
+                rule_ids=[rule],
+                severity=severity,
+                paths=["$"],
+                snippet=value[:160],
+                cleanable=False,
+                replacement=None,
+                original_sha256=hashlib.sha256(value.encode("utf-8", "replace")).hexdigest(),
+            )
+        )
+
+    for name, item in wp_urls.items():
+        host = _url_host(item[2])
+        if not host:
+            continue
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            continue
+        add("A360-DB-WP-URL-IP", Severity.HIGH, item)
+
+    if "siteurl" in wp_urls and "home" in wp_urls:
+        site_host = _url_host(wp_urls["siteurl"][2])
+        home_host = _url_host(wp_urls["home"][2])
+        if site_host and home_host and site_host != home_host:
+            add("A360-DB-WP-URL-MISMATCH", Severity.HIGH, wp_urls["siteurl"])
     return findings
 
 

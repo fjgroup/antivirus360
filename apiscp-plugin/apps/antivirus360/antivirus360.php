@@ -386,4 +386,43 @@ class Page extends Page_Container
         // Si devolvió false, el módulo ya dejó el motivo en el buffer de mensajes.
         return $this->finish();
     }
+
+    /**
+     * Guarda un resultado en la sesión para mostrarlo tras el redirect.
+     */
+    private function remember(string $key, $result): void
+    {
+        \Session::set($key, is_array($result) ? $result : ['error' => 'la operación no devolvió datos']);
+    }
+
+    /**
+     * Verifica la integridad del CMS del sitio.
+     */
+    public function cmsVerify()
+    {
+        $this->remember('a360_cms', \cmd('antivirus360_cms_verify'));
+        return $this->finish();
+    }
+
+    /**
+     * Escanea la base de datos del CMS (solo lectura).
+     */
+    public function dbScan()
+    {
+        $this->remember('a360_db', \cmd('antivirus360_db_scan'));
+        return $this->finish();
+    }
+
+    /**
+     * Limpia una fila de la BD identificada por su hash (solo administrador).
+     */
+    public function dbApply()
+    {
+        if (!$this->requireAdmin()) {
+            return $this->finish();
+        }
+        $digest = strtolower(trim((string) ($_POST['sha256'] ?? '')));
+        $this->remember('a360_db_apply', \cmd('antivirus360_db_apply', $digest));
+        return $this->finish();
+    }
 }

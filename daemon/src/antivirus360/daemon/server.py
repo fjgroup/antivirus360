@@ -19,9 +19,18 @@ from pathlib import Path
 from typing import Any
 
 from .. import __version__
+from ..cms import (
+    WordpressError,
+    detect_joomla,
+    detect_laravel,
+    detect_moodle,
+    detect_wordpress,
+    verify_wordpress,
+)
 from ..compare import _clamav_scan_many as clamav_scan_many
 from ..core import StateStore
-from ..db import restore_snapshot_from_source
+from ..db import apply_findings, discover_databases, restore_snapshot_from_source, scan_database
+from ..db.backend import PymysqlDatabase
 from ..notifications import (
     NotifyConfig,
     is_valid_email,
@@ -61,6 +70,9 @@ BLOCKING_COMMANDS = frozenset(
         "whitelist_remove",
         "comparison_runs",
         "comparison_rows",
+        "cms_verify",
+        "db_scan",
+        "db_apply",
     }
 )
 COMPARE_CORPUS = Path("/var/lib/antivirus360/corpus")
@@ -367,6 +379,105 @@ class Daemon:
             if not removed:
                 return {"ok": False, "error": "entrada no encontrada"}
             return {"ok": True, "data": {"id": row_id, "removed": True}}
+        if command == "cms_verify":
+            site = request.get("site")
+            if not isinstance(site, str) or not site:
+                return {"ok": False, "error": "site requerido"}
+            if not self._authorized_for_site(site, peer_uid):
+                return {"ok": False, "error": "no autorizado"}
+            root = self._site_docroot(site)
+            if root is None:
+                return {"ok": False, "error": f"sitio no encontrado: {site}"}
+            try:
+                if detect_wordpress(root) is not None:
+                    cache = self.vault.root.parent / "cache"
+                    cache.mkdir(parents=True, exist_ok=True)
+                    report = verify_wordpress(root, cache_dir=cache)
+                    return {
+                        "ok": True,
+                        "data": {
+                            "cms": "wordpress",
+                            "root": str(root),
+                            "report": report.to_dict(),
+                        },
+                    }
+                for name, detector in (
+                    ("joomla", detect_joomla),
+                    ("moodle", detect_moodle),
+                    ("laravel", detect_laravel),
+                ):
+                    if detector(root) is not None:
+                        return {
+                            "ok": True,
+                            "data": {
+                                "cms": name,
+                                "root": str(root),
+                                "detected": True,
+                                "note": "este CMS requiere un manifiesto para verificación completa",
+                            },
+                        }
+            except (WordpressError, OSError, ValueError) as exc:
+                return {"ok": False, "error": f"no se pudo verificar: {exc}"}
+            return {"ok": False, "error": "no se detectó un CMS soportado"}
+        if command in {"db_scan", "db_apply"}:
+            site = request.get("site")
+            if not isinstance(site, str) or not site:
+                return {"ok": False, "error": "site requerido"}
+            if not self._authorized_for_site(site, peer_uid):
+                return {"ok": False, "error": "no autorizado"}
+            if command == "db_apply" and peer_uid != 0 and not self._is_panel(peer_uid):
+                return {"ok": False, "error": "no autorizado"}
+            root = self._site_docroot(site)
+            if root is None:
+                return {"ok": False, "error": f"sitio no encontrado: {site}"}
+            credentials = discover_databases(root)
+            if not credentials:
+                return {"ok": False, "error": "no se encontraron credenciales de base de datos"}
+            try:
+                max_rows = min(int(request.get("max_rows", 100000)), 500000)
+            except (TypeError, ValueError):
+                max_rows = 100000
+            digest = str(request.get("sha256", "")).lower()
+            if command == "db_apply" and not _valid_sha256(digest):
+                return {"ok": False, "error": "sha256 inválido"}
+            payload: list[dict[str, Any]] = []
+            for credential in credentials:
+                try:
+                    database = PymysqlDatabase(credential)
+                except Exception as exc:  # conexión rechazada, credenciales, pymysql
+                    payload.append(
+                        {"credential": credential.to_dict(), "error": f"no se pudo conectar: {exc}"}
+                    )
+                    continue
+                try:
+                    findings = scan_database(database, max_rows=max_rows)
+                    result: dict[str, list[dict[str, Any]]] = {"applied": [], "skipped": []}
+                    if command == "db_apply":
+                        selected = [item for item in findings if item.original_sha256 == digest]
+                        if selected:
+                            result = apply_findings(
+                                database,
+                                selected,
+                                self.vault,
+                                site=site,
+                                dry_run=False,
+                                source=str(credential.source),
+                            )
+                except Exception as exc:  # SQL, serialización, timeout
+                    payload.append(
+                        {"credential": credential.to_dict(), "error": f"error escaneando: {exc}"}
+                    )
+                    continue
+                finally:
+                    database.close()
+                payload.append(
+                    {
+                        "credential": credential.to_dict(),
+                        "findings": [item.to_dict() for item in findings],
+                        "result": result,
+                    }
+                )
+            return {"ok": True, "data": payload}
         if command == "shutdown":
             return {"ok": True, "data": {"shutdown": True}}
         return {"ok": False, "error": f"comando desconocido: {command}"}
@@ -507,6 +618,14 @@ class Daemon:
                 finally:
                     if site:
                         self._release_scan(site)
+
+    def _site_docroot(self, site: str) -> Path | None:
+        for name, webroot in self._site_webroots():
+            if name != site:
+                continue
+            html = webroot / "html"
+            return html if html.is_dir() else webroot
+        return None
 
     def _site_webroots(self) -> list[tuple[str, Path]]:
         return site_webroots(self.scanner.config.virtual_root)

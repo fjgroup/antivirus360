@@ -79,6 +79,24 @@ def test_fromcharcode_is_removed_as_a_complete_call() -> None:
     assert finding.replacement == "hola  fin"
 
 
+def test_wordpress_url_hijack_is_reported() -> None:
+    database = FakeDatabase(
+        {
+            "wp_options": [
+                {"id": 1, "option_name": "siteurl", "option_value": "http://192.0.2.10"},
+                {"id": 2, "option_name": "home", "option_value": "https://ejemplo.test"},
+            ]
+        }
+    )
+
+    findings = scan_database(database)
+
+    rules = {rule for finding in findings for rule in finding.rule_ids}
+    assert "A360-DB-WP-URL-IP" in rules
+    assert "A360-DB-WP-URL-MISMATCH" in rules
+    assert all(not finding.cleanable for finding in findings if finding.rule_ids[0].startswith("A360-DB-WP-URL"))
+
+
 def test_js_skimmer_with_atob_is_reported_but_not_cleaned() -> None:
     value = (
         "<script>var s=document.createElement('script');"

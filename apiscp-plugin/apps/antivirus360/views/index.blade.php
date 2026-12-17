@@ -32,6 +32,9 @@
     $learned = $isAdmin ? $Page->getLearnedHashes() : [];
     $learnedHashes = array_column($learned, 'sha256');
     $patch = $Page->getPatch();
+    $cmsResult = \Session::get('a360_cms');
+    $dbResult = \Session::get('a360_db');
+    $dbApplyResult = \Session::get('a360_db_apply');
 @endphp
 
 <div class="row mb-3">
@@ -441,6 +444,114 @@
                 <i class="fa fa-paper-plane"></i> Enviar correo de prueba
             </button>
         </form>
+    </div>
+</div>
+
+<div class="card mt-3">
+    <div class="card-header">
+        <i class="fa fa-database"></i> CMS y base de datos
+    </div>
+    <div class="card-body">
+        <div class="d-flex flex-wrap mb-2">
+            <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/cms-verify"
+                  class="mr-2 mb-2">
+                <input type="hidden" name="_token" value="{{ $csrf }}">
+                <button type="submit" class="btn btn-sm btn-outline-primary">
+                    <i class="fa fa-wordpress"></i> Verificar CMS
+                </button>
+            </form>
+            <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/db-scan"
+                  class="mb-2">
+                <input type="hidden" name="_token" value="{{ $csrf }}">
+                <button type="submit" class="btn btn-sm btn-outline-primary">
+                    <i class="fa fa-search"></i> Escanear base de datos
+                </button>
+            </form>
+        </div>
+
+        @if (is_array($cmsResult))
+            @if (isset($cmsResult['error']))
+                <div class="alert alert-warning small mb-2">{{ $cmsResult['error'] }}</div>
+            @elseif (isset($cmsResult['report']))
+                @php $report = $cmsResult['report']; @endphp
+                <div class="small mb-2">
+                    <strong>{{ ucfirst($cmsResult['cms'] ?? 'CMS') }}</strong>
+                    {{ $report['version'] ?? '' }}
+                    · modificados: {{ count($report['modified'] ?? []) }}
+                    · faltantes: {{ count($report['missing'] ?? []) }}
+                    · extraños: {{ count($report['extra'] ?? []) }}
+                    @if (!empty($report['error']))
+                        <span class="text-danger">{{ $report['error'] }}</span>
+                    @endif
+                </div>
+            @else
+                <div class="small mb-2">
+                    {{ ucfirst($cmsResult['cms'] ?? 'CMS') }} detectado.
+                    {{ $cmsResult['note'] ?? '' }}
+                </div>
+            @endif
+        @endif
+
+        @if (is_array($dbResult))
+            @if (isset($dbResult['error']))
+                <div class="alert alert-warning small mb-2">{{ $dbResult['error'] }}</div>
+            @else
+                @foreach ($dbResult as $item)
+                    @php $findings = is_array($item['findings'] ?? null) ? $item['findings'] : []; @endphp
+                    <div class="small mb-2">
+                        <strong>{{ $item['credential']['cms'] ?? 'CMS' }}</strong>
+                        {{ $item['credential']['database'] ?? '' }}
+                        <span class="text-muted">({{ $item['credential']['source'] ?? '' }})</span>
+                        @if (!empty($item['error']))
+                            <span class="text-danger">{{ $item['error'] }}</span>
+                        @endif
+                        @if ($findings)
+                            <ul class="list-unstyled mb-0 ml-3">
+                                @foreach ($findings as $finding)
+                                    <li class="mb-1">
+                                        [{{ $finding['severity'] ?? '?' }}]
+                                        {{ $finding['table'] ?? '' }}.{{ $finding['column'] ?? '' }}
+                                        · {{ implode(', ', $finding['rule_ids'] ?? []) }}
+                                        @if ($isAdmin && !empty($finding['cleanable']))
+                                            <form method="POST"
+                                                  action="{{ \Template_Engine::app('antivirus360') }}/db-apply"
+                                                  class="d-inline"
+                                                  onsubmit="return confirm('¿Limpiar esta fila? Se guarda una copia en el Vault.');">
+                                                <input type="hidden" name="_token" value="{{ $csrf }}">
+                                                <input type="hidden" name="sha256"
+                                                       value="{{ $finding['original_sha256'] ?? '' }}">
+                                                <button type="submit"
+                                                        class="btn btn-sm btn-outline-danger ml-1">Limpiar</button>
+                                            </form>
+                                        @endif
+                                    </li>
+                                @endforeach
+                            </ul>
+                        @elseif (empty($item['error']))
+                            <span class="text-muted">sin detecciones</span>
+                        @endif
+                    </div>
+                @endforeach
+            @endif
+        @endif
+
+        @if (is_array($dbApplyResult))
+            @if (isset($dbApplyResult['error']))
+                <div class="alert alert-warning small mb-0">{{ $dbApplyResult['error'] }}</div>
+            @else
+                @php
+                    $appliedCount = 0;
+                    $skippedCount = 0;
+                    foreach ($dbApplyResult as $entry) {
+                        $appliedCount += count($entry['result']['applied'] ?? []);
+                        $skippedCount += count($entry['result']['skipped'] ?? []);
+                    }
+                @endphp
+                <div class="small mb-0">
+                    Limpieza: {{ $appliedCount }} fila(s) aplicadas, {{ $skippedCount }} omitida(s).
+                </div>
+            @endif
+        @endif
     </div>
 </div>
 

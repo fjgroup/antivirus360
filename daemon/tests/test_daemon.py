@@ -7,6 +7,7 @@ import pytest
 
 from antivirus360.config import ScannerConfig
 from antivirus360.daemon import Daemon, DaemonConfig
+from antivirus360.db import DbCredential
 from antivirus360.scanner import Scanner
 from antivirus360.security import EnvelopeError, sign_envelope
 
@@ -609,5 +610,81 @@ def test_scan_with_clamav_batches_all_files(tmp_path: Path, monkeypatch) -> None
         assert len(calls) == 1
         assert len(calls[0]) == 3
         assert outcome["hits"] == 1
+    finally:
+        daemon.state.close()
+
+
+def test_cms_verify_requires_site_and_reports_no_cms(tmp_path: Path) -> None:
+    (tmp_path / "virtual" / "site1" / "fst" / "var" / "www" / "html").mkdir(parents=True)
+    daemon = _daemon(tmp_path)
+    try:
+        assert not daemon.dispatch({"cmd": "cms_verify"}, peer_uid=0)["ok"]
+        assert not daemon.dispatch({"cmd": "cms_verify", "site": "site1"}, peer_uid=1000)["ok"]
+        response = daemon.dispatch({"cmd": "cms_verify", "site": "site1"}, peer_uid=0)
+        assert not response["ok"]
+        assert "CMS" in response["error"]
+    finally:
+        daemon.state.close()
+
+
+def test_db_scan_and_apply_from_daemon(tmp_path: Path, monkeypatch) -> None:
+    webroot = tmp_path / "virtual" / "site1" / "fst" / "var" / "www" / "html"
+    webroot.mkdir(parents=True)
+    (webroot / "wp-config.php").write_text("<?php // config\n", encoding="utf-8")
+
+    class FakeDatabase:
+        def __init__(self) -> None:
+            self.rows = [{"id": 1, "option_value": "<script>eval(atob('x'))</script>"}]
+            self.updated: list[tuple[str, dict, str, str]] = []
+
+        def tables(self) -> list[str]:
+            return ["wp_options"]
+
+        def columns(self, table: str) -> list[tuple[str, str, bool]]:
+            return [("id", "int", True), ("option_value", "longtext", False)]
+
+        def iter_rows(self, table, columns, key_columns, batch=500):
+            yield from list(self.rows)
+
+        def fetch_row(self, table, keys, columns):
+            return dict(self.rows[0])
+
+        def update(self, table, keys, column, value) -> None:
+            self.rows[0][column] = value
+            self.updated.append((table, keys, column, value))
+
+        def close(self) -> None:
+            pass
+
+    database = FakeDatabase()
+    credential = DbCredential(
+        cms="wordpress",
+        source=webroot / "wp-config.php",
+        database="wp",
+        user="wp",
+        password="secret",
+    )
+    daemon = _daemon(tmp_path)
+    monkeypatch.setattr(
+        "antivirus360.daemon.server.discover_databases", lambda root: [credential]
+    )
+    monkeypatch.setattr(
+        "antivirus360.daemon.server.PymysqlDatabase", lambda credential: database
+    )
+    try:
+        scanned = daemon.dispatch({"cmd": "db_scan", "site": "site1"}, peer_uid=0)
+        assert scanned["ok"], scanned
+        findings = scanned["data"][0]["findings"]
+        assert findings and findings[0]["cleanable"]
+        digest = findings[0]["original_sha256"]
+
+        applied = daemon.dispatch(
+            {"cmd": "db_apply", "site": "site1", "sha256": digest}, peer_uid=0
+        )
+        assert applied["ok"], applied
+        record = applied["data"][0]["result"]["applied"][0]
+        assert record["written"] is True
+        assert database.updated
+        assert daemon.vault.list()
     finally:
         daemon.state.close()

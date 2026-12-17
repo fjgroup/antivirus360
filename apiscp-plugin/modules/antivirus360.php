@@ -23,6 +23,9 @@ class Antivirus360_Module extends Module_Skeleton
         'status' => PRIVILEGE_SITE | PRIVILEGE_USER | PRIVILEGE_ADMIN,
         'incidents' => PRIVILEGE_SITE | PRIVILEGE_USER | PRIVILEGE_ADMIN,
         'scan' => PRIVILEGE_SITE | PRIVILEGE_ADMIN,
+        'cms_verify' => PRIVILEGE_SITE | PRIVILEGE_ADMIN,
+        'db_scan' => PRIVILEGE_SITE | PRIVILEGE_ADMIN,
+        'db_apply' => PRIVILEGE_ADMIN,
         'vault_list' => PRIVILEGE_SITE | PRIVILEGE_USER | PRIVILEGE_ADMIN,
         'vault_diff' => PRIVILEGE_SITE | PRIVILEGE_USER | PRIVILEGE_ADMIN,
         'whitelist_list' => PRIVILEGE_SITE | PRIVILEGE_USER,
@@ -96,6 +99,45 @@ class Antivirus360_Module extends Module_Skeleton
             return error('ruta fuera del sitio');
         }
         return $this->daemon('scan', ['path' => $real]);
+    }
+
+    /**
+     * Verifica la integridad del CMS del sitio (WordPress por checksums).
+     */
+    public function cms_verify(): array|false
+    {
+        if (!$this->site) {
+            return error('la verificación requiere una cuenta de sitio');
+        }
+        return $this->daemon('cms_verify', ['site' => $this->siteId()]);
+    }
+
+    /**
+     * Escanea la base de datos del CMS del sitio (solo lectura).
+     */
+    public function db_scan(): array|false
+    {
+        if (!$this->site) {
+            return error('el escaneo requiere una cuenta de sitio');
+        }
+        return $this->daemon('db_scan', ['site' => $this->siteId()]);
+    }
+
+    /**
+     * Limpia una fila detectada, identificada por el hash del valor original.
+     */
+    public function db_apply(string $sha256): array|false
+    {
+        if (!$this->site) {
+            return error('la limpieza requiere una cuenta de sitio');
+        }
+        if (!preg_match('/^[a-f0-9]{64}$/i', $sha256)) {
+            return error('hash de la fila inválido');
+        }
+        return $this->daemon('db_apply', [
+            'site' => $this->siteId(),
+            'sha256' => strtolower($sha256),
+        ]);
     }
 
     /**
