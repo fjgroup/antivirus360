@@ -122,7 +122,7 @@ class FanotifySource:
             self._mark(target)
         if not self.mounts:
             os.close(self.fd)
-            detail = self.mark_errors[0] if self.mark_errors else "sin mounts"
+            detail = "; ".join(self.mark_errors[:6]) if self.mark_errors else "sin mounts"
             raise OSError(errno.EINVAL, f"fanotify: no se pudo marcar ningún mount ({detail})")
         self.overflow = False
 
