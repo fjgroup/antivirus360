@@ -54,6 +54,7 @@ Uso: a360 <comando> [opciones]
   webshield [opciones]   proxy inverso opcional con desafío JS (WebShield Nivel B)
   db <ruta>              escanea bases de datos de sitios
   cms <ruta>             verifica integridad de WordPress
+  hostaudit [--json]     audita cron, claves SSH, procesos y correo del host
   capabilities           motores disponibles (YARA, PHP AST...)
   install                instala/actualiza daemon + panel
   uninstall [--purge]    desinstala (conserva datos salvo --purge)
@@ -78,6 +79,7 @@ case "$cmd" in
   webshield)    py webshield "$@" ;;
   db)           py db "$@" ;;
   cms)          py cms "$@" ;;
+  hostaudit)    py hostaudit "$@" ;;
   capabilities) mapfile -t args < <(with_worker "$@"); py capabilities "${args[@]}" ;;
   install)      "$ROOT/deploy/install.sh" "$@" ;;
   uninstall)    "$ROOT/deploy/uninstall.sh" "$@" ;;
