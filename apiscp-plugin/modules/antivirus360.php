@@ -351,8 +351,10 @@ class Antivirus360_Module extends Module_Skeleton
     private function daemon(string $command, array $params = []): array|false
     {
         $secret = self::HMAC_SECRET;
-        if ($secret === '' || $secret === '__A360_HMAC_SECRET__') {
-            // Fail-closed: sin secreto no se envían peticiones sin firma.
+        // Fail-closed: sin un secreto válido no se envían peticiones sin firma.
+        // No se compara contra el placeholder: el instalador lo sustituye y la
+        // comprobación quedaría siempre en falso.
+        if (strlen($secret) !== 64 || !ctype_xdigit($secret)) {
             return error('el secreto HMAC del panel no está configurado; reinstala el plugin');
         }
         $inner = json_encode(['cmd' => $command] + $params, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
