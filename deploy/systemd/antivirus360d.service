@@ -21,11 +21,14 @@ MemoryMax=512M
 CPUQuota=50%
 NoNewPrivileges=true
 PrivateTmp=true
-ProtectSystem=strict
+# full (no strict): ProtectSystem=strict crea bind mounts propios sobre /home y
+# los sitios, y fanotify deja de ver las escrituras que llegan por los mounts
+# originales de los tenants. full mantiene /usr, /boot y /etc de solo lectura.
+ProtectSystem=full
 # /run/mysqld (socket de MariaDB), /run/clamd.scan (socket de ClamAV) y
 # /var/spool/postfix (cola de correo) permiten escanear BD, antivirus y email.
 # El prefijo '-' evita que el daemon no arranque si alguno no está instalado.
-ReadWritePaths=/var/lib/antivirus360 /run/antivirus360 /home/virtual /.socket/antivirus360 /etc/antivirus360 -/run/mysqld -/run/clamd.scan -/var/spool/postfix
+ReadWritePaths=/var/lib/antivirus360 /run/antivirus360 /.socket/antivirus360 /etc/antivirus360 -/run/mysqld -/run/clamd.scan -/var/spool/postfix
 ProtectHome=false
 # Hardening adicional: solo las capacidades necesarias (fanotify usa SYS_ADMIN;
 # la limpieza conserva dueño/permisos con CHOWN/FOWNER y DAC para leer sitios).
