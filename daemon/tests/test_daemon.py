@@ -614,6 +614,17 @@ def test_scan_with_clamav_batches_all_files(tmp_path: Path, monkeypatch) -> None
         daemon.state.close()
 
 
+def test_host_audit_requires_privilege(tmp_path: Path) -> None:
+    daemon = _daemon(tmp_path)
+    try:
+        assert not daemon.dispatch({"cmd": "host_audit"}, peer_uid=1000)["ok"]
+        response = daemon.dispatch({"cmd": "host_audit"}, peer_uid=0)
+        assert response["ok"], response
+        assert "inventory" in response["data"]
+    finally:
+        daemon.state.close()
+
+
 def test_cms_verify_requires_site_and_reports_no_cms(tmp_path: Path) -> None:
     (tmp_path / "virtual" / "site1" / "fst" / "var" / "www" / "html").mkdir(parents=True)
     daemon = _daemon(tmp_path)

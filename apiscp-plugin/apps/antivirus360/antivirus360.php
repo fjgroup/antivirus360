@@ -414,6 +414,18 @@ class Page extends Page_Container
     }
 
     /**
+     * Auditoría de host (solo administrador).
+     */
+    public function hostAudit()
+    {
+        if (!$this->requireAdmin()) {
+            return $this->finish();
+        }
+        $this->remember('a360_hostaudit', \cmd('antivirus360_host_audit'));
+        return $this->finish();
+    }
+
+    /**
      * Limpia una fila de la BD identificada por su hash (solo administrador).
      */
     public function dbApply()

@@ -578,6 +578,44 @@
     </div>
 </div>
 
+@if ($isAdmin)
+    @php $hostAudit = \Session::get('a360_hostaudit'); @endphp
+    <div class="card mt-3">
+        <div class="card-header">
+            <i class="fa fa-server"></i> Auditoría del host
+        </div>
+        <div class="card-body">
+            <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/host-audit" class="mb-2">
+                <input type="hidden" name="_token" value="{{ $csrf }}">
+                <button type="submit" class="btn btn-sm btn-outline-primary">
+                    <i class="fa fa-search"></i> Auditar cron, claves SSH, procesos y correo
+                </button>
+            </form>
+            @if (is_array($hostAudit))
+                @if (isset($hostAudit['error']))
+                    <div class="alert alert-warning small mb-0">{{ $hostAudit['error'] }}</div>
+                @else
+                    <div class="small mb-2">
+                        hallazgos: <strong>{{ $hostAudit['issues'] ?? 0 }}</strong>
+                        · claves SSH inventariadas:
+                        {{ count($hostAudit['inventory']['authorized_keys'] ?? []) }}
+                    </div>
+                    @foreach (($hostAudit['findings'] ?? []) as $finding)
+                        <div class="small">
+                            [{{ $finding['severity'] ?? '?' }}]
+                            <strong>{{ $finding['rule_id'] ?? '' }}</strong>
+                            {{ $finding['detail'] ?? '' }}
+                        </div>
+                    @endforeach
+                    @foreach (($hostAudit['inventory']['mail_queue'] ?? []) as $site => $count)
+                        <div class="small text-muted">correo en cola {{ $site }}: {{ $count }}</div>
+                    @endforeach
+                @endif
+            @endif
+        </div>
+    </div>
+@endif
+
 <div class="card mt-3 border-danger">
     <div class="card-header text-danger">
         <i class="fa fa-trash"></i> Desinstalar Antivirus360

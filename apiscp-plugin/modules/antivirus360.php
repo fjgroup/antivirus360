@@ -40,6 +40,7 @@ class Antivirus360_Module extends Module_Skeleton
         'hash_blacklist' => PRIVILEGE_ADMIN,
         'unlearn_hash' => PRIVILEGE_ADMIN,
         'daemon_status' => PRIVILEGE_ADMIN,
+        'host_audit' => PRIVILEGE_ADMIN,
         'notify_settings' => PRIVILEGE_ADMIN,
         'notify_save' => PRIVILEGE_ADMIN,
         'notify_test' => PRIVILEGE_ADMIN,
@@ -350,6 +351,14 @@ class Antivirus360_Module extends Module_Skeleton
     public function unlearn_hash(int $id): array|false
     {
         return $this->daemon('unlearn_hash', ['id' => $id]);
+    }
+
+    /**
+     * Auditoría de host: cron, claves SSH, procesos de sitios y correo.
+     */
+    public function host_audit(int $mailThreshold = 50): array|false
+    {
+        return $this->daemon('host_audit', ['mail_threshold' => max(1, $mailThreshold)]);
     }
 
     /**

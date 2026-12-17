@@ -32,6 +32,7 @@ from ..compare import _clamav_scan_many as clamav_scan_many
 from ..core import StateStore
 from ..db import apply_findings, discover_databases, restore_snapshot_from_source, scan_database
 from ..db.backend import PymysqlDatabase
+from ..hostaudit import run_host_audit
 from ..notifications import (
     NotifyConfig,
     is_valid_email,
@@ -74,6 +75,7 @@ BLOCKING_COMMANDS = frozenset(
         "cms_verify",
         "db_scan",
         "db_apply",
+        "host_audit",
     }
 )
 COMPARE_CORPUS = Path("/var/lib/antivirus360/corpus")
@@ -479,6 +481,20 @@ class Daemon:
                     }
                 )
             return {"ok": True, "data": payload}
+        if command == "host_audit":
+            if peer_uid != 0 and not self._is_panel(peer_uid):
+                return {"ok": False, "error": "no autorizado"}
+            try:
+                threshold = max(1, int(request.get("mail_threshold", 50)))
+            except (TypeError, ValueError):
+                threshold = 50
+            try:
+                report = run_host_audit(
+                    self.scanner.config.virtual_root, mail_threshold=threshold
+                )
+            except Exception as exc:  # permisos, /proc, cola
+                return {"ok": False, "error": f"no se pudo auditar: {exc}"}
+            return {"ok": True, "data": report.to_dict()}
         if command == "shutdown":
             return {"ok": True, "data": {"shutdown": True}}
         return {"ok": False, "error": f"comando desconocido: {command}"}

@@ -271,6 +271,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="tamaño máximo de respuesta del backend",
     )
 
+    hostaudit = sub.add_parser(
+        "hostaudit",
+        help="audita cron, claves SSH, procesos de sitios y cola de correo (solo lectura)",
+    )
+    hostaudit.add_argument(
+        "--virtual-root", type=Path, default=Path("/home/virtual"), help="raíz de sitios ApisCP"
+    )
+    hostaudit.add_argument(
+        "--mail-threshold", type=int, default=50, help="mensajes en cola por sitio antes de alertar"
+    )
+    hostaudit.add_argument("--json", action="store_true")
+
     simulate = sub.add_parser(
         "simulate", help="simula un sitio infectado y valida el comportamiento de Antivirus360"
     )
@@ -370,6 +382,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_manifest(args)
     if args.command == "db":
         return _run_db(args)
+    if args.command == "hostaudit":
+        return _run_hostaudit(args)
     if args.command == "watch":
         return _run_watch(args)
     if args.command == "daemon":
@@ -1114,6 +1128,28 @@ def _run_webshield(args: argparse.Namespace) -> int:
         print(f"a360: WebShield: {exc}", file=sys.stderr)
         return 2
     return 0
+
+
+def _run_hostaudit(args: argparse.Namespace) -> int:
+    from .hostaudit import run_host_audit
+
+    report = run_host_audit(
+        args.virtual_root, mail_threshold=max(1, int(args.mail_threshold))
+    )
+    payload = report.to_dict()
+    if args.json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return 1 if payload["issues"] else 0
+    print(f"hallazgos: {payload['issues']}")
+    for finding in payload["findings"][:50]:
+        print(
+            f"  - [{finding['severity']}] {finding['rule_id']} {finding['detail']}"
+        )
+    keys = payload["inventory"].get("authorized_keys") or []
+    print(f"claves SSH inventariadas: {len(keys)}")
+    for site, count in (payload["inventory"].get("mail_queue") or {}).items():
+        print(f"  correo en cola {site}: {count}")
+    return 1 if payload["issues"] else 0
 
 
 def _run_watch(args: argparse.Namespace) -> int:
