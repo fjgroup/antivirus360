@@ -308,6 +308,7 @@ def test_update_schedules_git_pull_and_install(tmp_path: Path, monkeypatch) -> N
 
 def test_update_rejects_missing_repo(tmp_path: Path, monkeypatch) -> None:
     daemon = _daemon(tmp_path)
+    daemon.config.update_repo = tmp_path / "missing-repo"
     monkeypatch.setattr(
         "antivirus360.daemon.server.subprocess.run",
         lambda command, **kwargs: (_ for _ in ()).throw(AssertionError("no debe ejecutar")),
