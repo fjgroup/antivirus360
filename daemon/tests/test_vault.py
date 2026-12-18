@@ -228,3 +228,53 @@ def test_atomic_write_aborts_if_chown_fails(tmp_path: Path, monkeypatch) -> None
         atomic_write(target, b"nuevo", mode=0o600, uid=12345, gid=12345)
 
     assert target.read_bytes() == b"original"
+
+
+def test_vault_rejects_invalid_incident_id_and_site(tmp_path: Path) -> None:
+    vault = Vault(tmp_path / "vault")
+    target = tmp_path / "a.php"
+    target.write_bytes(b"<?php echo 1;")
+    entry = vault.store(
+        path=target,
+        original=b"<?php echo 1;",
+        proposed=None,
+        stat=target.stat(),
+        site="site1",
+    )
+
+    for bad_id in ("*", "../escape", f"../site1/{entry.incident_id}", "bad"):
+        with pytest.raises(VaultError):
+            vault.load(bad_id)
+
+    for bad_site in ("*", "../other", "site/sub", "site with spaces"):
+        assert vault.list(site=bad_site) == []
+        with pytest.raises(VaultError):
+            vault.store(
+                path=target,
+                original=b"<?php echo 1;",
+                proposed=None,
+                stat=target.stat(),
+                site=bad_site,
+            )
+
+
+def test_vault_list_skips_corrupt_metadata_and_respects_limit(tmp_path: Path) -> None:
+    target = tmp_path / "a.php"
+    target.write_bytes(b"<?php echo 1;")
+    vault = Vault(tmp_path / "vault")
+
+    first = vault.store(path=target, original=b"1", proposed=None, stat=target.stat(), site="site1")
+    second = vault.store(path=target, original=b"2", proposed=None, stat=target.stat(), site="site1")
+    corrupt_dir = vault.root / "site1" / "20260101T000000Z-00000000"
+    corrupt_dir.mkdir(parents=True)
+    (corrupt_dir / "metadata.json").write_text("{corrupto", encoding="utf-8")
+
+    entries = vault.list("site1")
+    assert {item.incident_id for item in entries} == {first.incident_id, second.incident_id}
+
+    limited = vault.list("site1", limit=1)
+    assert len(limited) == 1
+    assert limited[0].incident_id in {first.incident_id, second.incident_id}
+    assert vault.prune(days=0, require_resolved=True) == 0
+
+

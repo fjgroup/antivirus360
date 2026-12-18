@@ -6,6 +6,8 @@ use Illuminate\Support\Facades\Route;
 
 Route::get('', 'Page@index');
 Route::post('scan', 'Page@scan');
+Route::post('scan-start', 'Page@scanStart');
+Route::get('scan-status', 'Page@scanStatus');
 Route::post('cms-verify', 'Page@cmsVerify');
 Route::post('db-scan', 'Page@dbScan');
 Route::post('db-apply', 'Page@dbApply');

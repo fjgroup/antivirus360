@@ -98,7 +98,7 @@ class StateStore:
         if target != ":memory:":
             Path(target).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
-        self._connection = sqlite3.connect(target, check_same_thread=False)
+        self._connection = sqlite3.connect(target, timeout=30.0, check_same_thread=False)
         self._connection.row_factory = sqlite3.Row
         with self._lock:
             self._connection.execute("PRAGMA journal_mode=WAL")
@@ -407,9 +407,10 @@ class StateStore:
         check = exists or os.path.exists
         with self._lock:
             rows = self._connection.execute("SELECT path FROM file_cache").fetchall()
-            stale = [row["path"] for row in rows if not check(row["path"])]
-            if not stale:
-                return 0
+        stale = [row["path"] for row in rows if not check(row["path"])]
+        if not stale:
+            return 0
+        with self._lock:
             self._connection.executemany(
                 "DELETE FROM file_cache WHERE path = ?", [(path,) for path in stale]
             )

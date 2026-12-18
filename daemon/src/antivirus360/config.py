@@ -31,7 +31,9 @@ class ScannerConfig:
     php_worker: Path | None = None
     php_timeout: float = 30.0
     php_workers: int = 1
+    php_max_requests: int = 500
     rules_dir: Path | None = None
+    extra_rules_dirs: tuple[Path, ...] = field(default_factory=tuple)
     min_severity: Severity = Severity.INFO
     excluded_dirs: tuple[str, ...] = DEFAULT_EXCLUDED_DIRS
     exclude_globs: tuple[str, ...] = field(default_factory=tuple)
@@ -50,6 +52,8 @@ class ScannerConfig:
                 continue
             if key in {"php_worker", "rules_dir", "virtual_root"} and value:
                 value = Path(value)
+            elif key == "extra_rules_dirs" and value:
+                value = tuple(Path(item) for item in value)
             elif key == "min_severity":
                 value = Severity.parse(value)
             elif key in {"excluded_dirs", "exclude_globs"}:

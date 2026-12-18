@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -147,3 +148,96 @@ def test_hash_blacklist_checks_skipped_extension(tmp_path: Path) -> None:
     with Scanner(config) as scanner:
         result = scanner.scan_file(target)
     assert any(finding.rule_id == "A360-HASH-BLACKLIST" for finding in result.findings)
+
+
+@pytest.mark.skipif(not hasattr(Path, "symlink_to"), reason="symlinks no soportados")
+def test_scan_file_rejects_symlink_by_default(tmp_path: Path) -> None:
+    outside = tmp_path / "secret.php"
+    outside.write_text("<?php eval($_POST['x']);", encoding="utf-8")
+    link = tmp_path / "link.php"
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks no permitidos en este sistema")
+
+    with Scanner(ScannerConfig(enable_yara=False, enable_php_ast=False)) as scanner:
+        result = scanner.scan_file(link)
+
+    assert result.error is not None
+    assert "enlace" in result.error
+    assert result.findings == []
+
+
+def test_scanner_merges_multiple_rules_dirs_without_shadowing(tmp_path: Path, monkeypatch) -> None:
+    from antivirus360.scanner.engine import default_rules_dirs
+
+    builtin = tmp_path / "builtin" / "yara"
+    feed = tmp_path / "feed" / "yara"
+    builtin.mkdir(parents=True)
+    feed.mkdir(parents=True)
+    (builtin / "base.yar").write_text("rule base { condition: true }\n", encoding="utf-8")
+    (feed / "feed.yar").write_text("rule feed { condition: true }\n", encoding="utf-8")
+
+    monkeypatch.setenv("A360_RULES_DIR", f"{builtin}{os.pathsep}{feed}")
+    dirs = default_rules_dirs()
+    assert builtin in dirs and feed in dirs
+
+    with Scanner(ScannerConfig(enable_yara=False, enable_php_ast=False, extra_rules_dirs=(feed,))) as scanner:
+        effective = scanner._effective_rules_dirs()
+        assert builtin in effective and feed in effective
+        before = scanner.rules_version
+        (feed / "delta.yar").write_text("rule delta { condition: true }\n", encoding="utf-8")
+        scanner.reload_rules()
+        assert scanner.rules_version != before
+
+
+def test_php_worker_recycles_after_max_requests(tmp_path: Path, monkeypatch) -> None:
+    import io
+    import json as json_mod
+    from antivirus360.scanner.php_ast import PhpAstWorker
+
+    worker_script = tmp_path / "worker.php"
+    worker_script.write_text("<?php\n", encoding="utf-8")
+    spawns: list[int] = []
+
+    class FakeProc:
+        def __init__(self, idx: int) -> None:
+            self.idx = idx
+            self.returncode: int | None = None
+            self.stdin = io.StringIO()
+            self.stdout = self._Out()
+
+        class _Out:
+            def readline(self) -> str:
+                return json_mod.dumps({"ok": True, "data": {"pong": True}}) + "\n"
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            self.returncode = 0
+            return 0
+
+        def terminate(self):
+            self.returncode = 0
+
+        def kill(self):
+            self.returncode = -9
+
+    monkeypatch.setattr(
+        "antivirus360.scanner.php_ast.subprocess.Popen",
+        lambda *args, **kwargs: spawns.append(len(spawns) + 1) or FakeProc(len(spawns)),
+    )
+    monkeypatch.setattr("antivirus360.scanner.php_ast._unprivileged_user", lambda: None)
+
+    worker = PhpAstWorker(worker_script, max_requests=2)
+    try:
+        worker.ping()
+        worker.ping()
+        assert len(spawns) == 1
+        worker.ping()
+        assert len(spawns) == 2
+    finally:
+        worker.close()
+
+

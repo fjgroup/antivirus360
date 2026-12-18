@@ -117,7 +117,7 @@ def parse_modsecurity(line: str, domains: dict[str, str] | None = None) -> WafEv
     host_match = _MODSEC_HOST.search(line)
     host = host_match.group("host") if host_match else ""
     rule_id = rule.group("rule")
-    if rule_id in {"900001", "900009"}:
+    if rule_id in {"900001", "900009", "900012", "900013"}:
         severity = Severity.HIGH
     elif rule_id in {"900007", "900011"}:
         severity = Severity.MEDIUM

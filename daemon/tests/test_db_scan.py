@@ -268,3 +268,60 @@ def test_restore_snapshot_rejects_corruption_and_non_db(tmp_path: Path) -> None:
     original_file.write_bytes(b"corrupto")
     with pytest.raises(VaultError, match="corrupto"):
         restore_snapshot(database, vault, incident_id)
+
+
+def test_pymysql_iter_rows_uses_offset_when_non_keyset_and_handles_empty_keys() -> None:
+    from antivirus360.db.backend import PymysqlDatabase
+
+    executed: list[tuple[str, tuple[Any, ...]]] = []
+    batches = [
+        [{"val": "a"}, {"val": "b"}],
+        [{"val": "c"}],
+    ]
+
+    class FakeCursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, query: str, params: tuple[Any, ...]) -> None:
+            executed.append((query, params))
+
+        def fetchall(self):
+            return batches.pop(0) if batches else []
+
+    class FakeConnection:
+        def cursor(self):
+            return FakeCursor()
+
+    db = object.__new__(PymysqlDatabase)
+    db.connection = FakeConnection()  # type: ignore[assignment]
+
+    rows = list(db.iter_rows("wp_options", ["val"], [], batch=2))
+    assert [row["val"] for row in rows] == ["a", "b", "c"]
+    assert executed == [
+        ("SELECT `val` FROM `wp_options` LIMIT %s OFFSET %s", (2, 0)),
+        ("SELECT `val` FROM `wp_options` LIMIT %s OFFSET %s", (2, 2)),
+    ]
+
+
+def test_db_detects_eval_decode_document_write_and_meta_refresh() -> None:
+    f1 = analyze_value("wp_posts", "post_content", {"ID": 1}, "<?php eval(gzinflate('abc'));")
+    assert f1 is not None and "A360-DB-EVAL-DECODE" in f1.rule_ids
+
+    f2 = analyze_value(
+        "wp_posts", "post_content", {"ID": 2}, "document.write('<script src=//evil.invalid/x.js>');"
+    )
+    assert f2 is not None and "A360-DB-DOCUMENT-WRITE-SCRIPT" in f2.rule_ids
+
+    f3 = analyze_value(
+        "wp_options",
+        "option_value",
+        {"id": 3},
+        '<meta http-equiv="refresh" content="0;url=https://evil.invalid/phish">',
+    )
+    assert f3 is not None and "A360-DB-META-REFRESH-PHISH" in f3.rule_ids
+
+

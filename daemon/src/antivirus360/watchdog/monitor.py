@@ -39,13 +39,15 @@ class Monitor:
         debounce: float = 0.15,
         predicate: Callable[[Path], bool] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        on_overflow: Callable[[], None] | None = None,
     ) -> None:
         self.roots = [Path(root).resolve() for root in roots]
         self.callback = callback
         self.queue = DebounceQueue(debounce)
         self.predicate = predicate or default_predicate
         self.clock = clock
-        self.stats = {"events": 0, "queued": 0, "dispatched": 0, "ignored": 0}
+        self.on_overflow = on_overflow
+        self.stats = {"events": 0, "queued": 0, "dispatched": 0, "ignored": 0, "overflow": 0}
 
     def matches(self, path: str | Path) -> bool:
         try:
@@ -83,7 +85,6 @@ class Monitor:
         event_source: EventSource = source or FanotifySource(self.roots)
         deadline = None if duration is None else self.clock() + duration
         last_refresh = self.clock()
-        overflow_seen = False
         self.stats["mount_errors"] = list(getattr(event_source, "mark_errors", []))
         self.stats["mount_degraded"] = list(getattr(event_source, "degraded", []))
         try:
@@ -115,10 +116,23 @@ class Monitor:
                     # handle() ya vacía la cola de listos: hay que despacharlos.
                     for ready in self.handle(path):
                         self.callback(ready)
-                overflow = bool(getattr(event_source, "overflow", False))
-                if overflow and not overflow_seen:
+                consume = getattr(event_source, "consume_overflow", None)
+                if callable(consume):
+                    overflow = bool(consume())
+                else:
+                    overflow = bool(getattr(event_source, "overflow", False))
+                    if overflow and hasattr(event_source, "overflow"):
+                        try:
+                            setattr(event_source, "overflow", False)
+                        except (AttributeError, TypeError):
+                            pass
+                if overflow:
                     self.stats["overflow"] = self.stats.get("overflow", 0) + 1
-                overflow_seen = overflow
+                    if self.on_overflow is not None:
+                        try:
+                            self.on_overflow()
+                        except Exception:
+                            pass
         finally:
             if own_source:
                 event_source.close()

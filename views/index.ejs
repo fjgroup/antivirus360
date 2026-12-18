@@ -1,0 +1,604 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+    <title>Antivirus360</title>
+    <meta name="description" content="Antivirus y limpieza quirúrgica de malware web para servidores ApisCP">
+    <meta property="og:title" content="Antivirus360">
+    <meta property="og:description" content="Antivirus y limpieza quirúrgica de malware web para servidores ApisCP">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@4.6.2/dist/css/bootstrap.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/font-awesome@4.7.0/css/font-awesome.min.css">
+</head>
+<body class="bg-light">
+<nav class="navbar navbar-expand-md navbar-dark bg-dark mb-4">
+    <div class="container-fluid">
+        <a class="navbar-brand" href="/<%= role !== 'admin' ? '?role=' + encodeURIComponent(role) : '' %>">
+            <i class="fa fa-shield mr-1"></i> ApisCP · Antivirus360
+        </a>
+        <div class="ml-auto d-flex align-items-center">
+            <span class="text-light small mr-2">Vista de sesión:</span>
+            <div class="btn-group btn-group-sm" role="group" aria-label="Selector de rol">
+                <a href="/" class="btn <%= isAdmin ? 'btn-primary' : 'btn-outline-light' %>">
+                    Administrador
+                </a>
+                <% for (const s of sites) { %>
+                    <a href="/?role=<%= encodeURIComponent(s) %>"
+                       class="btn <%= !isAdmin && site === s ? 'btn-primary' : 'btn-outline-light' %>">
+                        Cliente (<%= s %>)
+                    </a>
+                <% } %>
+            </div>
+        </div>
+    </div>
+</nav>
+
+<main class="container-fluid pb-5">
+    <% for (const msg of flashes) { %>
+        <div class="alert alert-<%= msg.type === 'error' ? 'danger' : 'info' %> alert-dismissible fade show" role="alert">
+            <i class="fa <%= msg.type === 'error' ? 'fa-exclamation-triangle' : 'fa-info-circle' %> mr-1"></i>
+            <%= msg.text %>
+            <button type="button" class="close" data-dismiss="alert" aria-label="Cerrar">
+                <span aria-hidden="true">&times;</span>
+            </button>
+        </div>
+    <% } %>
+
+    <div class="row mb-3">
+        <div class="col-12 d-flex flex-wrap justify-content-between align-items-center">
+            <h2 class="mb-0"><i class="fa fa-shield mr-1"></i> Antivirus360</h2>
+            <% if (!isAdmin) { %>
+                <form method="POST" action="/scan" class="mb-0">
+                    <input type="hidden" name="_token" value="<%= csrf %>">
+                    <input type="hidden" name="role" value="<%= role %>">
+                    <button type="submit" class="btn btn-primary">
+                        <i class="fa fa-search"></i> Escanear mi sitio
+                    </button>
+                </form>
+            <% } %>
+        </div>
+    </div>
+
+    <% if (!isAdmin && incidents.length > 0) { %>
+        <div class="alert alert-info small">
+            <i class="fa fa-info-circle"></i>
+            <strong>¿Qué hago con un incidente?</strong>
+            Revisa la ruta y las reglas. Si crees que la detección es un error y el archivo es
+            legítimo, pulsa <em>Aprobar</em>. Si se aplicó una limpieza y algo se rompió, restaura
+            la copia desde el Vault. El panel nunca pone en cuarentena archivos web por su cuenta:
+            la limpieza quirúrgica se ejecuta desde el CLI del servidor.
+        </div>
+    <% } %>
+
+    <div class="row">
+        <div class="col-sm-6 col-xl-3 mb-3">
+            <div class="card h-100">
+                <div class="card-body">
+                    <div class="text-muted text-uppercase small">Versión</div>
+                    <div class="h4 mb-0"><i class="fa fa-code text-primary"></i> <%= status.version || '?' %></div>
+                </div>
+            </div>
+        </div>
+        <div class="col-sm-6 col-xl-3 mb-3">
+            <div class="card h-100">
+                <div class="card-body">
+                    <div class="text-muted text-uppercase small">Tiempo activo</div>
+                    <div class="h4 mb-0"><i class="fa fa-clock-o text-primary"></i> <%= new Date((status.uptime_seconds || 0) * 1000).toISOString().slice(11, 19) %></div>
+                </div>
+            </div>
+        </div>
+        <div class="col-sm-6 col-xl-3 mb-3">
+            <div class="card h-100">
+                <div class="card-body">
+                    <div class="text-muted text-uppercase small">Incidentes</div>
+                    <div class="h4 mb-0"><i class="fa fa-bug text-danger"></i> <%= status.incidents || 0 %></div>
+                </div>
+            </div>
+        </div>
+        <div class="col-sm-6 col-xl-3 mb-3">
+            <div class="card h-100">
+                <div class="card-body">
+                    <div class="text-muted text-uppercase small">Vigilancia en tiempo real</div>
+                    <div class="h4 mb-0">
+                        <% if (status.watchdog && status.watchdog.running) { %>
+                            <span class="badge badge-success"><i class="fa fa-eye"></i> activa</span>
+                        <% } else { %>
+                            <span class="badge badge-secondary"><i class="fa fa-eye-slash"></i> detenida</span>
+                        <% } %>
+                    </div>
+                    <% if (status.memory_rss_kb) { %>
+                        <div class="small text-muted mt-1"><%= Math.round(status.memory_rss_kb / 1024) %> MB RAM</div>
+                    <% } %>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <%
+        const a360Incidents = incidents.filter(i => (i.engine || 'a360') === 'a360');
+        const clamIncidents = incidents.filter(i => i.engine === 'clamav');
+        const incidentGroups = isAdmin
+            ? [{ title: 'Últimos incidentes', hint: 'Todas las cuentas', items: incidents, engine: 'all' }]
+            : [
+                { title: 'Detecciones Antivirus360', hint: 'Solo se analiza la carpeta de tu cuenta', items: a360Incidents, engine: 'a360' },
+                { title: 'Detecciones ClamAV', hint: 'Informativo: lo revisa el administrador', items: clamIncidents, engine: 'clamav' },
+            ];
+    %>
+    <% incidentGroups.forEach((group, gIdx) => { %>
+        <div class="card<%= gIdx === 0 ? '' : ' mt-3' %>">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span>
+                    <i class="fa <%= group.engine === 'clamav' ? 'fa-bug' : 'fa-history' %>"></i>
+                    <%= group.title %>
+                </span>
+                <span class="small text-muted"><%= group.hint %></span>
+            </div>
+            <% if (group.items.length === 0) { %>
+                <div class="card-body text-center text-muted py-4">
+                    <i class="fa fa-shield fa-2x mb-2 <%= group.engine === 'clamav' ? 'text-warning' : 'text-success' %>"></i>
+                    <p class="mb-0"><%= group.engine === 'clamav' ? 'ClamAV no ha detectado nada.' : 'Sin incidentes registrados.' %></p>
+                </div>
+            <% } else { %>
+                <div class="table-responsive">
+                    <table class="table table-sm table-striped table-hover mb-0">
+                        <thead>
+                            <tr>
+                                <th>Fecha</th>
+                                <% if (isAdmin) { %>
+                                    <th>Sitio</th>
+                                    <th>Motor</th>
+                                <% } %>
+                                <th>Ruta</th>
+                                <th>Acción</th>
+                                <th>Severidad</th>
+                                <th>Reglas</th>
+                                <th>Acciones</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <% for (const incident of group.items) { %>
+                                <%
+                                    const sev = incident.severity || 'info';
+                                    const badge = severityBadge(sev);
+                                    const eng = incident.engine || 'a360';
+                                    const physicalPath = incident.path || '';
+                                    const incidentHash = incident.sha256 || '';
+                                    const incidentLearned = incidentHash !== '' && learnedHashes.includes(incidentHash);
+                                %>
+                                <tr>
+                                    <td class="text-nowrap"><%= formatDateTime(incident.created_at) %></td>
+                                    <% if (isAdmin) { %>
+                                        <td class="text-nowrap"><%= incident.site || '-' %></td>
+                                        <td>
+                                            <span class="badge badge-<%= eng === 'clamav' ? 'warning' : 'danger' %>">
+                                                <%= eng === 'clamav' ? 'ClamAV' : 'A360' %>
+                                            </span>
+                                        </td>
+                                    <% } %>
+                                    <td class="text-break">
+                                        <%= physicalPath %>
+                                        <% if (isAdmin && incident.site) { %>
+                                            <a href="/?role=<%= encodeURIComponent(incident.site) %>"
+                                               class="btn btn-link btn-sm p-0 ml-1 align-baseline"
+                                               title="Entrar a la cuenta <%= incident.site %> para revisar el archivo">
+                                                <i class="fa fa-sign-in"></i>
+                                            </a>
+                                        <% } %>
+                                    </td>
+                                    <td><%= actionLabels[incident.action] || incident.action %></td>
+                                    <td>
+                                        <span class="badge badge-<%= badge %>" <% if (badge === 'light') { %>style="color: #212529; background: #f8f9fa; border: 1px solid #dee2e6;"<% } %>>
+                                            <%= sev %>
+                                        </span>
+                                    </td>
+                                    <td class="small">
+                                        <% const ruleList = Array.isArray(incident.rule_ids) ? incident.rule_ids : []; %>
+                                        <% if (ruleList.length === 0) { %>
+                                            <span class="text-muted">-</span>
+                                        <% } else { %>
+                                            <% for (const rule of ruleList) { %>
+                                                <span class="badge d-block text-left mb-1"
+                                                      style="white-space: normal; word-break: break-all; color: #212529; background: #f8f9fa; border: 1px solid #dee2e6;"><%= rule %></span>
+                                            <% } %>
+                                        <% } %>
+                                    </td>
+                                    <td class="text-nowrap">
+                                        <% if (eng === 'a360') { %>
+                                            <form method="POST" action="/clean" class="mb-1">
+                                                <input type="hidden" name="_token" value="<%= csrf %>">
+                                                <input type="hidden" name="role" value="<%= role %>">
+                                                <input type="hidden" name="id" value="<%= incident.id %>">
+                                                <button type="submit" class="btn btn-sm btn-outline-warning" title="Extirpar solo el código malicioso detectado (copia previa en el Vault)">
+                                                    <i class="fa fa-scissors"></i> Limpiar
+                                                </button>
+                                            </form>
+                                            <% if (!isAdmin) { %>
+                                                <form method="POST" action="/whitelist" class="mb-0">
+                                                    <input type="hidden" name="_token" value="<%= csrf %>">
+                                                    <input type="hidden" name="role" value="<%= role %>">
+                                                    <input type="hidden" name="id" value="<%= incident.id %>">
+                                                    <button type="submit" class="btn btn-sm btn-outline-secondary" title="Aprobar este archivo (ruta + contenido): no volver a alertar">
+                                                        <i class="fa fa-check-circle"></i> Aprobar
+                                                    </button>
+                                                </form>
+                                            <% } %>
+                                        <% } else if (isAdmin) { %>
+                                            <% if (incidentLearned) { %>
+                                                <span class="badge badge-success">aprendido</span>
+                                            <% } else if (incidentHash !== '') { %>
+                                                <form method="POST" action="/learn" class="mb-0">
+                                                    <input type="hidden" name="_token" value="<%= csrf %>">
+                                                    <input type="hidden" name="role" value="<%= role %>">
+                                                    <input type="hidden" name="path" value="<%= physicalPath %>">
+                                                    <button type="submit" class="btn btn-sm btn-outline-primary" title="Que Antivirus360 reconozca este archivo por su hash">
+                                                        <i class="fa fa-graduation-cap"></i> Aprender
+                                                    </button>
+                                                </form>
+                                            <% } %>
+                                        <% } %>
+                                    </td>
+                                </tr>
+                            <% } %>
+                        </tbody>
+                    </table>
+                </div>
+            <% } %>
+        </div>
+    <% }); %>
+
+    <div class="card mt-3">
+        <div class="card-header d-flex justify-content-between align-items-center">
+            <span><i class="fa fa-undo"></i> Copias restaurables (Vault)</span>
+            <span class="small text-muted">Rollback con hash verificado</span>
+        </div>
+        <% if (vault.length === 0) { %>
+            <div class="card-body text-center text-muted py-4">
+                <i class="fa fa-archive fa-2x mb-2"></i>
+                <p class="mb-0">No hay copias de seguridad pendientes.</p>
+            </div>
+        <% } else { %>
+            <div class="table-responsive">
+                <table class="table table-sm table-striped mb-0">
+                    <thead>
+                        <tr>
+                            <th>Fecha</th>
+                            <% if (isAdmin) { %>
+                                <th>Sitio</th>
+                            <% } %>
+                            <th>Ruta</th>
+                            <th>Acción</th>
+                            <th>Estado</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <% for (const entry of vault) { %>
+                            <% const restored = Boolean(entry.restored_at); %>
+                            <tr>
+                                <td class="text-nowrap"><%= formatDateTime(entry.created_at) %></td>
+                                <% if (isAdmin) { %>
+                                    <td class="text-nowrap"><%= entry.site || '-' %></td>
+                                <% } %>
+                                <td class="text-break">
+                                    <%= entry.path || '' %>
+                                    <% if (entry.kind === 'db_row' || entry.table) { %>
+                                        <span class="badge badge-info ml-1">fila de BD</span>
+                                    <% } %>
+                                </td>
+                                <td><%= actionLabels[entry.action] || entry.action %></td>
+                                <td>
+                                    <% if (restored) { %>
+                                        <span class="badge badge-success">restaurado</span>
+                                    <% } else { %>
+                                        <span class="badge badge-warning">pendiente</span>
+                                    <% } %>
+                                </td>
+                                <td class="text-right text-nowrap">
+                                    <a class="btn btn-sm btn-outline-secondary"
+                                       href="/?<%= role !== 'admin' ? 'role=' + encodeURIComponent(role) + '&' : '' %>incident=<%= encodeURIComponent(entry.incident_id) %>#a360-patch"
+                                       title="Ver el diff guardado en el Vault">
+                                        <i class="fa fa-code"></i> Diff
+                                    </a>
+                                    <% if (!restored) { %>
+                                        <form method="POST" action="/restore" class="d-inline mb-0">
+                                            <input type="hidden" name="_token" value="<%= csrf %>">
+                                            <input type="hidden" name="role" value="<%= role %>">
+                                            <input type="hidden" name="incident_id" value="<%= entry.incident_id %>">
+                                            <button type="submit" class="btn btn-sm btn-outline-primary">
+                                                <i class="fa fa-undo"></i> Restaurar
+                                            </button>
+                                        </form>
+                                    <% } %>
+                                </td>
+                            </tr>
+                        <% } %>
+                    </tbody>
+                </table>
+            </div>
+        <% } %>
+    </div>
+
+    <% if (patch) { %>
+        <div class="card mt-3" id="a360-patch">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span><i class="fa fa-code"></i> Diff de la copia <code><%= patch.incident_id || '' %></code></span>
+                <span class="small text-muted text-break"><%= patch.path || '' %></span>
+            </div>
+            <div class="card-body">
+                <% if (patch.error) { %>
+                    <div class="alert alert-warning mb-0"><%= patch.error %></div>
+                <% } else { %>
+                    <% if (patch.truncated) { %>
+                        <div class="alert alert-info small">
+                            Diff truncado; revisa el <code>patch.diff</code> completo en el Vault del servidor.
+                        </div>
+                    <% } %>
+                    <pre class="mb-0 small" style="max-height: 480px; overflow: auto;"><%= patch.diff || '' %></pre>
+                <% } %>
+            </div>
+        </div>
+    <% } %>
+
+    <% if (!isAdmin) { %>
+        <div class="card mt-3">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span><i class="fa fa-list-alt"></i> Lista blanca</span>
+                <span class="small text-muted">Ruta + hash + reglas: no se vuelve a alertar</span>
+            </div>
+            <% if (whitelist.length === 0) { %>
+                <div class="card-body text-center text-muted py-4">
+                    <i class="fa fa-filter fa-2x mb-2"></i>
+                    <p class="mb-0">Sin excepciones registradas.</p>
+                </div>
+            <% } else { %>
+                <div class="table-responsive">
+                    <table class="table table-sm table-striped mb-0">
+                        <thead>
+                            <tr>
+                                <th>Fecha</th>
+                                <th>Ruta</th>
+                                <th>Hash</th>
+                                <th>Reglas</th>
+                                <th></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <% for (const entry of whitelist) { %>
+                                <% const entryRules = Array.isArray(entry.rule_ids) ? entry.rule_ids : []; %>
+                                <tr>
+                                    <td class="text-nowrap"><%= formatDateTime(entry.created_at) %></td>
+                                    <td class="text-break"><%= entry.path || '' %></td>
+                                    <td><code><%= String(entry.sha256 || '').slice(0, 12) %></code></td>
+                                    <td>
+                                        <% if (entryRules.length === 0) { %>
+                                            <span class="badge" style="color: #212529; background: #f8f9fa; border: 1px solid #dee2e6;">todas</span>
+                                        <% } else { %>
+                                            <% for (const rule of entryRules) { %>
+                                                <span class="badge" style="color: #212529; background: #f8f9fa; border: 1px solid #dee2e6;"><%= rule %></span>
+                                            <% } %>
+                                        <% } %>
+                                    </td>
+                                    <td class="text-right">
+                                        <form method="POST" action="/whitelist-remove" class="mb-0">
+                                            <input type="hidden" name="_token" value="<%= csrf %>">
+                                            <input type="hidden" name="role" value="<%= role %>">
+                                            <input type="hidden" name="id" value="<%= entry.id %>">
+                                            <button type="submit" class="btn btn-sm btn-outline-danger">
+                                                <i class="fa fa-times"></i> Quitar
+                                            </button>
+                                        </form>
+                                    </td>
+                                </tr>
+                            <% } %>
+                        </tbody>
+                    </table>
+                </div>
+            <% } %>
+        </div>
+    <% } %>
+
+    <% if (isAdmin) { %>
+        <div class="card mt-3">
+            <div class="card-header">
+                <i class="fa fa-envelope"></i> Avisos por correo
+            </div>
+            <div class="card-body">
+                <p class="small text-muted mb-2">
+                    Se envía un correo al administrador cuando aparece una detección nueva de
+                    Antivirus360 o ClamAV (sin repetir avisos ya notificados). Usa el MTA local del
+                    servidor (SMTP en 127.0.0.1 o <code>sendmail</code>).
+                </p>
+                <form method="POST" action="/notify-settings" class="form-inline mb-2">
+                    <input type="hidden" name="_token" value="<%= csrf %>">
+                    <input type="hidden" name="role" value="<%= role %>">
+                    <label class="small mr-2 mb-1">
+                        Correo del administrador
+                        <input type="email" name="admin_email" class="form-control form-control-sm ml-1"
+                               value="<%= notify.admin_email || '' %>" placeholder="admin@dominio.com">
+                    </label>
+                    <label class="small mr-2 mb-1">
+                        <input type="checkbox" name="enabled" value="1" class="mr-1"
+                               <%= notify.enabled ? 'checked' : '' %>>
+                        Avisos activos
+                    </label>
+                    <button type="submit" class="btn btn-sm btn-primary mb-1">
+                        <i class="fa fa-save"></i> Guardar
+                    </button>
+                </form>
+                <form method="POST" action="/notify-test" class="mb-0">
+                    <input type="hidden" name="_token" value="<%= csrf %>">
+                    <input type="hidden" name="role" value="<%= role %>">
+                    <button type="submit" class="btn btn-sm btn-outline-secondary"
+                            <%= !notify.admin_email ? 'disabled' : '' %>>
+                        <i class="fa fa-paper-plane"></i> Enviar correo de prueba
+                    </button>
+                </form>
+            </div>
+        </div>
+
+        <div class="card mt-3 border-danger">
+            <div class="card-header text-danger">
+                <i class="fa fa-trash"></i> Desinstalar Antivirus360
+            </div>
+            <div class="card-body">
+                <p class="small mb-2">
+                    Se detendrá el daemon y se retirarán la app y el módulo del panel.
+                    Los datos (Vault e incidentes) se conservan; para borrarlos usa
+                    <code>./deploy/uninstall.sh --purge</code> desde el repositorio.
+                </p>
+                <form method="POST" action="/uninstall">
+                    <input type="hidden" name="_token" value="<%= csrf %>">
+                    <input type="hidden" name="role" value="<%= role %>">
+                    <div class="mb-2">
+                        <input type="checkbox" name="confirm" value="1" id="a360-confirm" required>
+                        <label class="small mb-0 ml-1" for="a360-confirm">
+                            Confirmo que quiero desinstalar Antivirus360
+                        </label>
+                    </div>
+                    <button type="submit" class="btn btn-sm btn-danger">
+                        <i class="fa fa-trash"></i> Desinstalar
+                    </button>
+                </form>
+            </div>
+        </div>
+
+        <div class="card mt-3">
+            <div class="card-header d-flex flex-wrap justify-content-between align-items-center">
+                <span><i class="fa fa-balance-scale"></i> Verificador A360 vs ClamAV en sitios</span>
+                <form method="POST" action="/verify" class="mb-0">
+                    <input type="hidden" name="_token" value="<%= csrf %>">
+                    <input type="hidden" name="role" value="<%= role %>">
+                    <button type="submit" class="btn btn-sm btn-outline-primary">
+                        <i class="fa fa-play"></i> Analizar ahora
+                    </button>
+                </form>
+            </div>
+            <div class="card-body">
+                <form method="GET" action="/" class="form-inline mb-3">
+                    <label class="small mr-2 mb-0">Desde
+                        <input type="date" name="from" value="<%= verification.from %>" class="form-control form-control-sm ml-1">
+                    </label>
+                    <label class="small mr-2 mb-0">Hasta
+                        <input type="date" name="to" value="<%= verification.to %>" class="form-control form-control-sm ml-1">
+                    </label>
+                    <button type="submit" class="btn btn-sm btn-outline-secondary">
+                        <i class="fa fa-filter"></i> Filtrar
+                    </button>
+                </form>
+
+                <% if (verification.runs.length === 0) { %>
+                    <div class="alert alert-info mb-0 small">
+                        Sin análisis en ese rango. Pulsa <em>Analizar ahora</em> para revisar
+                        los sitios con ambos motores.
+                    </div>
+                <% } else { %>
+                    <div class="table-responsive mb-3">
+                        <table class="table table-sm mb-0">
+                            <thead>
+                                <tr>
+                                    <th>Fecha (local)</th><th>Analizados</th><th>Ambos</th>
+                                    <th>Solo A360</th><th>Solo ClamAV</th><th></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <% for (const run of verification.runs) { %>
+                                    <tr class="<%= run.run_id === verification.run_id ? 'table-active' : '' %>">
+                                        <td class="text-nowrap"><%= formatDateTime(run.created_at) %></td>
+                                        <td><%= run.files || 0 %></td>
+                                        <td><%= run.both_hits || 0 %></td>
+                                        <td><%= run.only_a360 || 0 %></td>
+                                        <td><%= run.only_clam || 0 %></td>
+                                        <td class="text-right">
+                                            <a class="btn btn-sm btn-outline-secondary"
+                                               href="/?run=<%= encodeURIComponent(run.run_id) %>&from=<%= encodeURIComponent(verification.from) %>&to=<%= encodeURIComponent(verification.to) %>">
+                                                Ver
+                                            </a>
+                                        </td>
+                                    </tr>
+                                <% } %>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <% if (verification.run_id && verification.rows.length > 0) { %>
+                        <h6 class="mt-3 mb-2">Detalle de la ejecución <code><%= verification.run_id %></code></h6>
+                        <div class="table-responsive">
+                            <table class="table table-sm mb-0">
+                                <thead>
+                                    <tr>
+                                        <th>Archivo</th><th>Antivirus360</th><th>ClamAV</th>
+                                        <th>Reglas A360</th><th>Detalle ClamAV</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <% for (const row of verification.rows) { %>
+                                        <% if (!row.antivirus360 && !row.clamav) continue; %>
+                                        <tr class="<%= row.clamav && !row.antivirus360 ? 'table-warning' : '' %>">
+                                            <td class="text-break"><code><%= row.path %></code></td>
+                                            <td>
+                                                <% if (row.antivirus360) { %>
+                                                    <span class="badge badge-danger">detecta</span>
+                                                <% } else { %>
+                                                    <span class="badge badge-light" style="color:#212529;border:1px solid #dee2e6;">no</span>
+                                                <% } %>
+                                            </td>
+                                            <td>
+                                                <% if (row.clamav) { %>
+                                                    <span class="badge badge-warning">detecta</span>
+                                                <% } else { %>
+                                                    <span class="badge badge-light" style="color:#212529;border:1px solid #dee2e6;">no</span>
+                                                <% } %>
+                                            </td>
+                                            <td class="small"><%= (row.our_rules || []).join(', ') || '-' %></td>
+                                            <td class="small"><%= row.clamav_detail || '-' %></td>
+                                        </tr>
+                                    <% } %>
+                                </tbody>
+                            </table>
+                        </div>
+                        <p class="small text-muted mt-2 mb-0">
+                            Instantánea guardada de esa ejecución; solo se listan archivos detectados
+                            por algún motor.
+                        </p>
+                    <% } %>
+                <% } %>
+
+                <% if (learned.length > 0) { %>
+                    <div class="mt-3">
+                        <h6 class="mb-2">Hashes aprendidos</h6>
+                        <div class="table-responsive">
+                            <table class="table table-sm mb-0">
+                                <thead>
+                                    <tr><th>Fecha</th><th>Archivo</th><th>Hash</th><th></th></tr>
+                                </thead>
+                                <tbody>
+                                    <% for (const item of learned) { %>
+                                        <tr>
+                                            <td class="text-nowrap"><%= formatDateTime(item.created_at) %></td>
+                                            <td class="text-break small"><%= item.path || '-' %></td>
+                                            <td><code><%= String(item.sha256 || '').slice(0, 12) %></code></td>
+                                            <td class="text-right">
+                                                <form method="POST" action="/unlearn" class="mb-0">
+                                                    <input type="hidden" name="_token" value="<%= csrf %>">
+                                                    <input type="hidden" name="role" value="<%= role %>">
+                                                    <input type="hidden" name="id" value="<%= item.id %>">
+                                                    <button type="submit" class="btn btn-sm btn-outline-danger">
+                                                        <i class="fa fa-times"></i> Quitar
+                                                    </button>
+                                                </form>
+                                            </td>
+                                        </tr>
+                                    <% } %>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                <% } %>
+            </div>
+        </div>
+    <% } %>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/jquery@3.7.1/dist/jquery.slim.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@4.6.2/dist/js/bootstrap.bundle.min.js"></script>
+</body>
+</html>

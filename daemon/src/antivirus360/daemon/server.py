@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -44,8 +45,15 @@ from ..notifications import (
 )
 from ..paths import SitePathResolver, resolve_within, site_webroots
 from ..scanner import Scanner
-from ..security import EnvelopeError, ReplayCache, load_secret, open_envelope
-from ..vault import Vault, VaultError, apply_removal
+from ..security import (
+    EnvelopeError,
+    ReplayCache,
+    TokenKeyring,
+    load_secret,
+    open_envelope_keyring,
+    token_scope,
+)
+from ..vault import Vault, VaultError, apply_removal, atomic_write
 from ..watchdog import Monitor
 
 MAX_REQUEST = 1024 * 1024
@@ -65,12 +73,14 @@ WAF_RULE_CATALOG = (
     {"id": "900009", "label": "Código ejecutable en entrada"},
     {"id": "900010", "label": "Enumeración REST de usuarios"},
     {"id": "900011", "label": "Bloqueo por enumeración"},
+    {"id": "900012", "label": "Acceso a copias/archivos sensibles (.env, .git, backups)"},
+    {"id": "900013", "label": "Wrappers PHP y traversal LFI/RFI"},
 )
 WAF_RULE_IDS = frozenset(item["id"] for item in WAF_RULE_CATALOG)
 
 # Comandos con I/O potencialmente lento (disco, BD, SMTP, Vault): se ejecutan
-# en un hilo para no congelar el event loop que atiende al resto de clientes.
-# Se serializan entre sí para conservar la semántica anterior.
+# en el threadpool para no congelar el event loop ni serializar sitios no
+# relacionados; las mutaciones compartidas usan cerrojos específicos.
 BLOCKING_COMMANDS = frozenset(
     {
         "clean",
@@ -122,14 +132,18 @@ class DaemonConfig:
     vault_retention_days: int = 90
     # Cada cuánto se purga en segundo plano (0 = solo al arrancar y a mano).
     prune_interval: float = 86400.0
-    # Secreto compartido para firmar las peticiones del panel y del CLI.
+    # Secreto de administrador (root / CLI) y token separado para el panel ApisCP,
+    # más directorio opcional de tokens por sitio (siteN.token).
     # Fail-closed: sin secreto configurado el daemon rechaza toda petición.
     secret_file: Path = Path("/etc/antivirus360/panel.secret")
+    panel_token_file: Path = Path("/etc/antivirus360/panel.token")
+    tokens_dir: Path = Path("/etc/antivirus360/tokens")
     # Correo del administrador para avisos de detecciones nuevas.
     notify_file: Path = Path("/etc/antivirus360/notify.json")
     # Telemetría WAF: logs de ModSecurity/Snuffleupagus y baneo automático opt-in.
     waf_logs: tuple[Path, ...] = DEFAULT_LOGS
     waf_auto_ban: bool = False
+    waf_poll_interval: float = 60.0
     # Directorio de configuración de Apache por sitio donde se escriben los
     # SecRuleRemoveById (ApisCP incluye /etc/httpd/conf/siteN dentro del vhost).
     httpd_conf_dir: Path = Path("/etc/httpd/conf")
@@ -140,6 +154,9 @@ class DaemonConfig:
     rules_feed_clamav: str = ""
     rules_feed_key: str = ""
     rules_feed_dest: Path = Path("/etc/antivirus360/rules")
+    clamav_db_dir: Path | None = Path("/var/lib/clamav")
+    # Trabajos asíncronos en memoria (escaneos largos con progreso).
+    max_jobs: int = 64
 
 
 class Daemon:
@@ -155,37 +172,88 @@ class Daemon:
         self.scanner.cache = self.state
         self.started_at = time.time()
         self._stop: asyncio.Event | None = None
-        self._dispatch_lock: asyncio.Lock | None = None
         self._watch_stop = threading.Event()
         self._watch_thread: threading.Thread | None = None
         self._monitor: Monitor | None = None
         self._watchdog_error: str | None = None
-        self._watch_counts = {"clean": 0, "infected": 0, "cached": 0, "whitelisted": 0}
+        self._watch_counts = {
+            "clean": 0,
+            "infected": 0,
+            "cached": 0,
+            "whitelisted": 0,
+            "overflow_recoveries": 0,
+        }
         self._watch_lock = threading.Lock()
+        self._overflow_lock = threading.Lock()
+        self._overflow_pending = False
+        self._overflow_running = False
+        self._overflow_thread: threading.Thread | None = None
         self._scanning: set[str] = set()
         self._scan_lock = threading.Lock()
+        self._waf_lock = threading.Lock()
+        self._waf_ingest_lock = threading.Lock()
+        self._rules_lock = threading.Lock()
+        self._notify_lock = threading.Lock()
+        self._jobs: dict[str, dict[str, Any]] = {}
+        self._jobs_lock = threading.Lock()
+        self._job_threads: set[threading.Thread] = set()
         self._secret = load_secret(config.secret_file)
+        self._keyring = TokenKeyring(
+            config.secret_file, config.panel_token_file, config.tokens_dir
+        )
         self._replay = ReplayCache()
         self.notify = load_notify_config(config.notify_file)
+        self._ensure_feed_rules_dir()
         self._refresh_hash_blacklist()
 
+    def _ensure_feed_rules_dir(self) -> bool:
+        """Asegura que el subdirectorio YARA del feed firmado se carga además de las reglas incluidas."""
+        if self.scanner.config.rules_dir is not None:
+            return False
+        feed_yara = Path(self.config.rules_feed_dest) / "yara"
+        resolved = feed_yara.resolve(strict=False)
+        existing = tuple(self.scanner.config.extra_rules_dirs)
+        if any(Path(item).resolve(strict=False) == resolved for item in existing):
+            return False
+        self.scanner.config.extra_rules_dirs = (*existing, feed_yara)
+        if feed_yara.is_dir() and self.scanner.config.enable_yara:
+            self.scanner.reload_rules()
+        return True
+
     # -- protocol ----------------------------------------------------------
-    def authenticate(self, raw: dict[str, Any]) -> dict[str, Any]:
-        """Verifica el sobre HMAC. Fail-closed: sin secreto no hay peticiones."""
-        if not self._secret:
+    def authenticate_with_scope(self, raw: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        """Verifica el sobre HMAC y devuelve `(petición, auth_scope)`."""
+        keyring = self._keyring.snapshot()
+        if self._secret and "root" not in keyring:
+            keyring["root"] = self._secret
+        if not keyring:
             raise EnvelopeError(
                 "el daemon no tiene secreto compartido configurado; peticiones sin firma rechazadas"
             )
-        return open_envelope(raw, self._secret, self._replay)
+        inner, key_id = open_envelope_keyring(raw, keyring, self._replay)
+        scope = token_scope(key_id)
+        if not scope:
+            raise EnvelopeError("firma inválida")
+        return inner, scope
 
-    def dispatch(self, request: dict[str, Any], peer_uid: int) -> dict[str, Any]:
+    def authenticate(self, raw: dict[str, Any]) -> dict[str, Any]:
+        """Verifica el sobre HMAC. Fail-closed: sin secreto no hay peticiones."""
+        inner, _scope = self.authenticate_with_scope(raw)
+        return inner
+
+    def dispatch(
+        self, request: dict[str, Any], peer_uid: int, auth_scope: str = "legacy"
+    ) -> dict[str, Any]:
         command = str(request.get("cmd", ""))
         if command == "ping":
             return {"ok": True, "data": {"pong": True, "version": __version__}}
         if command == "status":
             site = request.get("site")
-            if isinstance(site, str) and site and not self._authorized_for_site(site, peer_uid):
-                return {"ok": False, "error": "no autorizado"}
+            if isinstance(site, str) and site:
+                if not self._authorized_for_site(site, peer_uid, auth_scope):
+                    return {"ok": False, "error": "no autorizado"}
+            elif self._scoped_site(auth_scope) is not None:
+                return {"ok": False, "error": "site requerido"}
             scoped_site = site if isinstance(site, str) and site else None
             return {
                 "ok": True,
@@ -199,16 +267,15 @@ class Daemon:
                     "memory_rss_kb": _rss_kb(),
                 },
             }
-        if command == "shutdown" and peer_uid != 0:
+        if command == "shutdown" and not self._is_root_caller(peer_uid, auth_scope):
             return {"ok": False, "error": "no autorizado"}
         if command == "uninstall":
-            # Solo root: desinstalar afecta a todo el servidor y el panel web
-            # no debe poder hacerlo aunque su proceso sea de confianza.
-            if peer_uid != 0:
+            # Solo root con su secreto propio: el token del panel nunca puede desinstalar.
+            if not self._is_root_caller(peer_uid, auth_scope):
                 return {"ok": False, "error": "no autorizado"}
             return self._schedule_uninstall()
         if command in {"compare_sites", "comparison_runs", "comparison_rows"}:
-            if peer_uid != 0 and not self._is_panel(peer_uid):
+            if not self._is_panel_caller(peer_uid, auth_scope):
                 return {"ok": False, "error": "no autorizado"}
             if command == "compare_sites":
                 return self._compare_sites()
@@ -219,20 +286,21 @@ class Daemon:
                 return {"ok": False, "error": "falta run_id"}
             return {"ok": True, "data": self.state.list_comparison_rows(run_id)}
         if command == "prune":
-            if peer_uid != 0 and not self._is_panel(peer_uid):
+            if not self._is_panel_caller(peer_uid, auth_scope):
                 return {"ok": False, "error": "no autorizado"}
             return {"ok": True, "data": self._prune_state()}
         if command in {"notify_get", "notify_set", "notify_test"}:
-            if peer_uid != 0 and not self._is_panel(peer_uid):
+            if not self._is_panel_caller(peer_uid, auth_scope):
                 return {"ok": False, "error": "no autorizado"}
             if command == "notify_get":
-                self.notify = load_notify_config(self.config.notify_file)
-                return {"ok": True, "data": self.notify.to_dict()}
+                with self._notify_lock:
+                    self.notify = load_notify_config(self.config.notify_file)
+                    return {"ok": True, "data": self.notify.to_dict()}
             if command == "notify_set":
                 return self._notify_set(request)
             return self._notify_test()
         if command in {"learn_hash", "hash_blacklist", "unlearn_hash"}:
-            if peer_uid != 0 and not self._is_panel(peer_uid):
+            if not self._is_panel_caller(peer_uid, auth_scope):
                 return {"ok": False, "error": "no autorizado"}
             if command == "hash_blacklist":
                 return {"ok": True, "data": self.state.list_hashes()}
@@ -242,21 +310,33 @@ class Daemon:
                 row_id = int(request.get("id", 0))
             except (TypeError, ValueError):
                 row_id = 0
-            removed = self.state.remove_hash(row_id)
-            self._refresh_hash_blacklist()
+            with self._rules_lock:
+                removed = self.state.remove_hash(row_id)
+                self._refresh_hash_blacklist()
             return {"ok": True, "data": {"removed": removed}}
         if command == "scan":
             path = request.get("path")
             if not isinstance(path, str) or not path:
                 return {"ok": False, "error": "falta path"}
             resolved = SitePathResolver(self.scanner.config.virtual_root).resolve(path)
-            if not self._authorized_for_site(resolved.site, peer_uid):
+            if not self._authorized_for_site(resolved.site, peer_uid, auth_scope):
                 return {"ok": False, "error": "no autorizado"}
+            scan_target = Path(path)
+            if (
+                peer_uid != 0
+                or resolved.site
+                or auth_scope == "panel"
+                or self._scoped_site(auth_scope) is not None
+            ):
+                try:
+                    scan_target = resolve_within(path, self.scanner.config.virtual_root)
+                except (OSError, ValueError) as exc:
+                    return {"ok": False, "error": f"ruta no permitida: {exc}"}
             site = resolved.site
             if site and not self._acquire_scan(site):
                 return {"ok": False, "error": f"ya hay un escaneo en curso para {site}"}
             try:
-                report = self.scanner.scan(Path(path))
+                report = self.scanner.scan(scan_target)
                 self._apply_whitelist(report)
                 new_incidents = list(self._record_report_incidents(report, site))
                 clamav = self._scan_with_clamav(report, site, new_incidents)
@@ -267,26 +347,71 @@ class Daemon:
             payload = report.to_dict()
             payload["clamav"] = clamav
             return {"ok": True, "data": payload}
+        if command == "scan_start":
+            path = request.get("path")
+            if not isinstance(path, str) or not path:
+                return {"ok": False, "error": "falta path"}
+            resolved = SitePathResolver(self.scanner.config.virtual_root).resolve(path)
+            if not self._authorized_for_site(resolved.site, peer_uid, auth_scope):
+                return {"ok": False, "error": "no autorizado"}
+            scan_target = Path(path)
+            if (
+                peer_uid != 0
+                or resolved.site
+                or auth_scope == "panel"
+                or self._scoped_site(auth_scope) is not None
+            ):
+                try:
+                    scan_target = resolve_within(path, self.scanner.config.virtual_root)
+                except (OSError, ValueError) as exc:
+                    return {"ok": False, "error": f"ruta no permitida: {exc}"}
+            if not scan_target.exists():
+                return {"ok": False, "error": f"no existe: {scan_target}"}
+            site = resolved.site
+            if site and not self._acquire_scan(site):
+                return {"ok": False, "error": f"ya hay un escaneo en curso para {site}"}
+            return {"ok": True, "data": self._start_scan_job(scan_target, site)}
+        if command == "job_status":
+            job_id = request.get("job_id")
+            if not isinstance(job_id, str) or not job_id:
+                return {"ok": False, "error": "falta job_id"}
+            with self._jobs_lock:
+                job = self._jobs.get(job_id)
+                if job is None:
+                    return {"ok": False, "error": "trabajo no encontrado"}
+                site = str(job.get("site") or "")
+                if site:
+                    if not self._authorized_for_site(site, peer_uid, auth_scope):
+                        return {"ok": False, "error": "no autorizado"}
+                elif not self._is_panel_caller(peer_uid, auth_scope):
+                    return {"ok": False, "error": "no autorizado"}
+                return {"ok": True, "data": self._job_snapshot(job)}
         if command == "clean":
             path = request.get("path")
             if not isinstance(path, str) or not path:
                 return {"ok": False, "error": "falta path"}
             resolved = SitePathResolver(self.scanner.config.virtual_root).resolve(path)
-            if not self._authorized_for_site(resolved.site, peer_uid):
+            if not self._authorized_for_site(resolved.site, peer_uid, auth_scope):
                 return {"ok": False, "error": "no autorizado"}
+            expected_sha256: str | None = None
+            raw_sha = request.get("sha256")
+            if isinstance(raw_sha, str) and raw_sha:
+                if not _valid_sha256(raw_sha):
+                    return {"ok": False, "error": "sha256 inválido"}
+                expected_sha256 = raw_sha.lower()
             site = resolved.site
             if site and not self._acquire_scan(site):
                 return {"ok": False, "error": f"ya hay un escaneo en curso para {site}"}
             try:
-                return self._clean_path(Path(path), site)
+                return self._clean_path(Path(path), site, expected_sha256=expected_sha256)
             finally:
                 if site:
                     self._release_scan(site)
         if command == "incidents":
             site = request.get("site")
-            if not isinstance(site, str) and peer_uid != 0 and not self._is_panel(peer_uid):
+            if not isinstance(site, str) and not self._is_panel_caller(peer_uid, auth_scope):
                 return {"ok": False, "error": "site requerido"}
-            if isinstance(site, str) and not self._authorized_for_site(site, peer_uid):
+            if isinstance(site, str) and not self._authorized_for_site(site, peer_uid, auth_scope):
                 return {"ok": False, "error": "no autorizado"}
             try:
                 limit = min(int(request.get("limit", 50)), 500)
@@ -296,13 +421,20 @@ class Daemon:
             return {"ok": True, "data": rows}
         if command == "vault_list":
             site = request.get("site")
+            raw_limit = request.get("limit")
+            limit: int | None = None
+            if raw_limit is not None:
+                try:
+                    limit = min(max(1, int(raw_limit)), 1000)
+                except (TypeError, ValueError):
+                    limit = 200
             if isinstance(site, str) and site:
-                if not self._authorized_for_site(site, peer_uid):
+                if not self._authorized_for_site(site, peer_uid, auth_scope):
                     return {"ok": False, "error": "no autorizado"}
-                entries = self.vault.list(site)
-            elif peer_uid == 0 or self._is_panel(peer_uid):
+                entries = self.vault.list(site, limit=limit)
+            elif self._is_panel_caller(peer_uid, auth_scope):
                 # El administrador ve las copias de todas las cuentas.
-                entries = self.vault.list(None)
+                entries = self.vault.list(None, limit=limit)
             else:
                 return {"ok": False, "error": "site requerido"}
             return {
@@ -319,9 +451,9 @@ class Daemon:
             except VaultError as exc:
                 return {"ok": False, "error": str(exc)}
             if isinstance(site, str) and site:
-                if not self._authorized_for_site(site, peer_uid) or entry.site != site:
+                if not self._authorized_for_site(site, peer_uid, auth_scope) or entry.site != site:
                     return {"ok": False, "error": "no autorizado"}
-            elif peer_uid != 0 and not self._is_panel(peer_uid):
+            elif not self._is_panel_caller(peer_uid, auth_scope):
                 return {"ok": False, "error": "site requerido"}
             try:
                 if entry.metadata.get("kind") == "db_row":
@@ -348,9 +480,9 @@ class Daemon:
             except VaultError as exc:
                 return {"ok": False, "error": str(exc)}
             if isinstance(site, str) and site:
-                if not self._authorized_for_site(site, peer_uid) or entry.site != site:
+                if not self._authorized_for_site(site, peer_uid, auth_scope) or entry.site != site:
                     return {"ok": False, "error": "no autorizado"}
-            elif peer_uid != 0 and not self._is_panel(peer_uid):
+            elif not self._is_panel_caller(peer_uid, auth_scope):
                 return {"ok": False, "error": "site requerido"}
             patch = entry.directory / "patch.diff"
             try:
@@ -374,7 +506,7 @@ class Daemon:
             if not isinstance(site, str) or not site:
                 return {"ok": False, "error": "site requerido"}
             resolved = SitePathResolver(self.scanner.config.virtual_root).resolve(path)
-            if resolved.site != site or not self._authorized_for_site(site, peer_uid):
+            if resolved.site != site or not self._authorized_for_site(site, peer_uid, auth_scope):
                 return {"ok": False, "error": "no autorizado"}
             digest = request.get("sha256")
             if digest is None:
@@ -398,7 +530,7 @@ class Daemon:
             site = request.get("site")
             if not isinstance(site, str) or not site:
                 return {"ok": False, "error": "site requerido"}
-            if not self._authorized_for_site(site, peer_uid):
+            if not self._authorized_for_site(site, peer_uid, auth_scope):
                 return {"ok": False, "error": "no autorizado"}
             return {"ok": True, "data": self.state.list_whitelist(site)}
         if command == "whitelist_remove":
@@ -409,7 +541,7 @@ class Daemon:
             site = request.get("site")
             if not isinstance(site, str) or not site:
                 return {"ok": False, "error": "site requerido"}
-            if not self._authorized_for_site(site, peer_uid):
+            if not self._authorized_for_site(site, peer_uid, auth_scope):
                 return {"ok": False, "error": "no autorizado"}
             removed = self.state.remove_whitelist(row_id, site=site)
             if not removed:
@@ -419,39 +551,56 @@ class Daemon:
             site = request.get("site")
             if not isinstance(site, str) or not site:
                 return {"ok": False, "error": "site requerido"}
-            if not self._authorized_for_site(site, peer_uid):
+            if not self._authorized_for_site(site, peer_uid, auth_scope):
                 return {"ok": False, "error": "no autorizado"}
-            root = self._site_docroot(site)
-            if root is None:
+            docroots = self._site_docroots(site)
+            if not docroots:
                 return {"ok": False, "error": f"sitio no encontrado: {site}"}
+            req_docroot = request.get("docroot")
+            if isinstance(req_docroot, str) and req_docroot:
+                webroot = self._site_webroot(site)
+                if webroot is None:
+                    return {"ok": False, "error": f"sitio no encontrado: {site}"}
+                try:
+                    docroots = [resolve_within(webroot / req_docroot.lstrip("/"), webroot)]
+                except (OSError, ValueError) as exc:
+                    return {"ok": False, "error": f"ruta no permitida: {exc}"}
             try:
-                if detect_wordpress(root) is not None:
-                    cache = self.vault.root.parent / "cache"
-                    cache.mkdir(parents=True, exist_ok=True)
-                    report = verify_wordpress(root, cache_dir=cache)
-                    data: dict[str, Any] = {
-                        "cms": "wordpress",
-                        "root": str(root),
-                        "report": report.to_dict(),
-                    }
-                    if request.get("addons", True):
-                        data["addons"] = verify_addons(root, cache).to_dict()
-                    return {"ok": True, "data": data}
-                for name, detector in (
-                    ("joomla", detect_joomla),
-                    ("moodle", detect_moodle),
-                    ("laravel", detect_laravel),
-                ):
-                    if detector(root) is not None:
-                        return {
-                            "ok": True,
-                            "data": {
-                                "cms": name,
-                                "root": str(root),
-                                "detected": True,
-                                "note": "este CMS requiere un manifiesto para verificación completa",
-                            },
+                installations: list[dict[str, Any]] = []
+                cache = self.vault.root.parent / "cache"
+                cache.mkdir(parents=True, exist_ok=True)
+                for root in docroots:
+                    if detect_wordpress(root) is not None:
+                        report = verify_wordpress(root, cache_dir=cache)
+                        entry: dict[str, Any] = {
+                            "cms": "wordpress",
+                            "root": str(root),
+                            "report": report.to_dict(),
                         }
+                        if request.get("addons", True):
+                            entry["addons"] = verify_addons(root, cache).to_dict()
+                        installations.append(entry)
+                        continue
+                    for name, detector in (
+                        ("joomla", detect_joomla),
+                        ("moodle", detect_moodle),
+                        ("laravel", detect_laravel),
+                    ):
+                        if detector(root) is not None:
+                            installations.append(
+                                {
+                                    "cms": name,
+                                    "root": str(root),
+                                    "detected": True,
+                                    "note": "este CMS requiere un manifiesto para verificación completa",
+                                }
+                            )
+                            break
+                if installations:
+                    primary = dict(installations[0])
+                    if len(installations) > 1:
+                        primary["installations"] = installations
+                    return {"ok": True, "data": primary}
             except (WordpressError, OSError, ValueError) as exc:
                 return {"ok": False, "error": f"no se pudo verificar: {exc}"}
             return {"ok": False, "error": "no se detectó un CMS soportado"}
@@ -459,14 +608,21 @@ class Daemon:
             site = request.get("site")
             if not isinstance(site, str) or not site:
                 return {"ok": False, "error": "site requerido"}
-            if not self._authorized_for_site(site, peer_uid):
+            if not self._authorized_for_site(site, peer_uid, auth_scope):
                 return {"ok": False, "error": "no autorizado"}
-            if command == "db_apply" and peer_uid != 0 and not self._is_panel(peer_uid):
+            if command == "db_apply" and not self._is_panel_caller(peer_uid, auth_scope):
                 return {"ok": False, "error": "no autorizado"}
-            root = self._site_docroot(site)
-            if root is None:
+            docroots = self._site_docroots(site)
+            if not docroots:
                 return {"ok": False, "error": f"sitio no encontrado: {site}"}
-            credentials = discover_databases(root)
+            credentials = []
+            seen_creds: set[tuple[str, int, str, str]] = set()
+            for root in docroots:
+                for cred in discover_databases(root):
+                    key = (cred.host, cred.port, cred.database, cred.user)
+                    if key not in seen_creds:
+                        seen_creds.add(key)
+                        credentials.append(cred)
             if not credentials:
                 return {"ok": False, "error": "no se encontraron credenciales de base de datos"}
             try:
@@ -517,9 +673,9 @@ class Daemon:
         if command == "waf_events":
             site = request.get("site")
             if isinstance(site, str) and site:
-                if not self._authorized_for_site(site, peer_uid):
+                if not self._authorized_for_site(site, peer_uid, auth_scope):
                     return {"ok": False, "error": "no autorizado"}
-            elif peer_uid != 0 and not self._is_panel(peer_uid):
+            elif not self._is_panel_caller(peer_uid, auth_scope):
                 return {"ok": False, "error": "no autorizado"}
             try:
                 limit = min(max(1, int(request.get("limit", 100))), 500)
@@ -527,11 +683,7 @@ class Daemon:
                 limit = 100
             summary: dict[str, Any] = {"new": 0, "banned": []}
             if request.get("ingest", True):
-                domains = site_domains(self.scanner.config.virtual_root)
-                events = collect_events(self.config.waf_logs, domains)
-                summary = ingest_events(
-                    self.state, events, auto_ban=self.config.waf_auto_ban
-                )
+                summary = self._ingest_waf_once()
             return {
                 "ok": True,
                 "data": {
@@ -541,33 +693,41 @@ class Daemon:
                 },
             }
         if command == "rules_update":
-            if peer_uid != 0 and not self._is_panel(peer_uid):
+            if not self._is_panel_caller(peer_uid, auth_scope):
                 return {"ok": False, "error": "no autorizado"}
             if not self.config.rules_feed_manifest or not self.config.rules_feed_archive:
                 return {"ok": False, "error": "no hay feed de reglas configurado"}
-            from ..feed import FeedError, update_from_urls
+            from ..feed import FeedError, sync_clamav_signatures, update_from_urls
 
-            try:
-                update = update_from_urls(
-                    self.config.rules_feed_manifest,
-                    self.config.rules_feed_archive,
-                    self.config.rules_feed_dest,
-                    key=self.config.rules_feed_key,
-                    clamav_url=self.config.rules_feed_clamav,
-                )
-            except FeedError as exc:
-                return {"ok": False, "error": f"feed rechazado: {exc}"}
+            with self._rules_lock:
+                try:
+                    update = update_from_urls(
+                        self.config.rules_feed_manifest,
+                        self.config.rules_feed_archive,
+                        self.config.rules_feed_dest,
+                        key=self.config.rules_feed_key,
+                        clamav_url=self.config.rules_feed_clamav,
+                    )
+                except FeedError as exc:
+                    return {"ok": False, "error": f"feed rechazado: {exc}"}
+                self._ensure_feed_rules_dir()
+                caps = self.scanner.reload_rules()
+                clamav_dir = Path(self.config.rules_feed_dest) / "clamav"
+                if self.config.clamav_db_dir is not None and clamav_dir.is_dir():
+                    update["clamav_sync"] = sync_clamav_signatures(
+                        clamav_dir, self.config.clamav_db_dir
+                    )
             return {
                 "ok": True,
-                "data": {"update": update, "capabilities": self.scanner.reload_rules()},
+                "data": {"update": update, "capabilities": caps},
             }
         if command == "waf_rules":
-            if peer_uid != 0 and not self._is_panel(peer_uid):
+            if not self._is_panel_caller(peer_uid, auth_scope):
                 return {"ok": False, "error": "no autorizado"}
             site = request.get("site")
             if not isinstance(site, str) or not _valid_site_name(site):
                 return {"ok": False, "error": "site requerido"}
-            if not self._authorized_for_site(site, peer_uid):
+            if not self._authorized_for_site(site, peer_uid, auth_scope):
                 return {"ok": False, "error": "no autorizado"}
             action = str(request.get("action", "list"))
             if action == "list":
@@ -587,9 +747,10 @@ class Daemon:
                 return {"ok": False, "error": "regla desconocida"}
             if action not in {"disable", "enable"}:
                 return {"ok": False, "error": "acción inválida"}
-            return self._set_waf_rule(site, rule_id, action == "disable")
+            with self._waf_lock:
+                return self._set_waf_rule(site, rule_id, action == "disable")
         if command == "host_audit":
-            if peer_uid != 0 and not self._is_panel(peer_uid):
+            if not self._is_panel_caller(peer_uid, auth_scope):
                 return {"ok": False, "error": "no autorizado"}
             try:
                 threshold = max(1, int(request.get("mail_threshold", 50)))
@@ -609,6 +770,24 @@ class Daemon:
     def _is_panel(self, peer_uid: int) -> bool:
         return peer_uid != 0 and peer_uid == _uid_for_user(self.config.panel_user)
 
+    @staticmethod
+    def _scoped_site(auth_scope: str) -> str | None:
+        if auth_scope.startswith("site:"):
+            return auth_scope.split(":", 1)[1] or None
+        return None
+
+    def _is_root_caller(self, peer_uid: int, auth_scope: str) -> bool:
+        return peer_uid == 0 and auth_scope in {"root", "legacy"}
+
+    def _is_panel_caller(self, peer_uid: int, auth_scope: str) -> bool:
+        if auth_scope not in {"root", "panel", "legacy"}:
+            return False
+        return peer_uid == 0 or self._is_panel(peer_uid)
+
+    def _uid_owns_site(self, site: str, peer_uid: int) -> bool:
+        root = Path(self.scanner.config.virtual_root) / site
+        return any(_path_uid(root / layer) == peer_uid for layer in ("shadow", "fst"))
+
     def _acquire_scan(self, site: str) -> bool:
         with self._scan_lock:
             if site in self._scanning:
@@ -620,20 +799,134 @@ class Daemon:
         with self._scan_lock:
             self._scanning.discard(site)
 
-    def _authorized_for_site(self, site: str, peer_uid: int) -> bool:
-        """root and the ApisCP panel service may act anywhere; other users only on their own sites.
+    @staticmethod
+    def _job_snapshot(job: dict[str, Any]) -> dict[str, Any]:
+        started = float(job["started_at"])
+        finished = job["finished_at"]
+        end = float(finished) if finished is not None else time.time()
+        return {
+            "job_id": job["job_id"],
+            "kind": job["kind"],
+            "site": job["site"],
+            "path": job["path"],
+            "status": job["status"],
+            "files_scanned": job["files_scanned"],
+            "current_path": job["current_path"],
+            "started_at": started,
+            "finished_at": finished,
+            "elapsed_seconds": round(max(0.0, end - started), 2),
+            "result": job["result"],
+            "error": job["error"],
+        }
 
-        The panel enforces the real tenant isolation from the authenticated session
-        (never from browser input); this check is defense in depth.
-        """
+    def _prune_jobs_locked(self) -> None:
+        limit = max(1, int(self.config.max_jobs))
+        if len(self._jobs) < limit:
+            return
+        completed = [
+            (jid, float(item.get("finished_at") or item["started_at"]))
+            for jid, item in self._jobs.items()
+            if item["status"] != "running"
+        ]
+        completed.sort(key=lambda pair: pair[1])
+        while len(self._jobs) >= limit and completed:
+            old_id, _ = completed.pop(0)
+            self._jobs.pop(old_id, None)
+
+    def _start_scan_job(self, scan_target: Path, site: str) -> dict[str, Any]:
+        job_id = uuid.uuid4().hex[:16]
+        job: dict[str, Any] = {
+            "job_id": job_id,
+            "kind": "scan",
+            "site": site,
+            "path": str(scan_target),
+            "status": "running",
+            "files_scanned": 0,
+            "current_path": "",
+            "started_at": time.time(),
+            "finished_at": None,
+            "result": None,
+            "error": "",
+        }
+        worker = threading.Thread(
+            target=self._run_scan_job,
+            args=(job_id, scan_target, site),
+            name=f"a360-scan-{job_id[:8]}",
+            daemon=True,
+        )
+        with self._jobs_lock:
+            self._prune_jobs_locked()
+            self._jobs[job_id] = job
+            self._job_threads.add(worker)
+        try:
+            worker.start()
+        except Exception:
+            with self._jobs_lock:
+                self._jobs.pop(job_id, None)
+                self._job_threads.discard(worker)
+            if site:
+                self._release_scan(site)
+            raise
+        return self._job_snapshot(job)
+
+    def _run_scan_job(self, job_id: str, scan_target: Path, site: str) -> None:
+        def on_progress(path: str) -> None:
+            with self._jobs_lock:
+                job = self._jobs.get(job_id)
+                if job is not None:
+                    job["files_scanned"] += 1
+                    job["current_path"] = path
+
+        try:
+            report = self.scanner.scan(scan_target, progress=on_progress)
+            self._apply_whitelist(report)
+            new_incidents = list(self._record_report_incidents(report, site))
+            clamav = self._scan_with_clamav(report, site, new_incidents)
+            self._notify_incidents(new_incidents)
+            payload = report.to_dict()
+            payload["clamav"] = clamav
+            with self._jobs_lock:
+                job = self._jobs.get(job_id)
+                if job is not None:
+                    job["status"] = "completed"
+                    job["files_scanned"] = report.files_scanned
+                    job["current_path"] = ""
+                    job["finished_at"] = time.time()
+                    job["result"] = payload
+        except Exception as exc:
+            with self._jobs_lock:
+                job = self._jobs.get(job_id)
+                if job is not None:
+                    job["status"] = "failed"
+                    job["finished_at"] = time.time()
+                    job["error"] = str(exc)
+        finally:
+            if site:
+                self._release_scan(site)
+            current = threading.current_thread()
+            with self._jobs_lock:
+                self._job_threads.discard(current)
+
+    def _authorized_for_site(
+        self, site: str, peer_uid: int, auth_scope: str = "legacy"
+    ) -> bool:
+        """Autoriza por identidad de socket (SO_PEERCRED) y ámbito criptográfico del token."""
+        scoped = self._scoped_site(auth_scope)
+        if scoped is not None:
+            if not site or site != scoped:
+                return False
+            return peer_uid == 0 or self._is_panel(peer_uid) or self._uid_owns_site(site, peer_uid)
+        if auth_scope == "panel":
+            return bool(site) and (peer_uid == 0 or self._is_panel(peer_uid))
+        if auth_scope == "root":
+            return peer_uid == 0
         if peer_uid == 0:
             return True
         if not site:
             return False
         if self._is_panel(peer_uid):
             return True
-        root = Path(self.scanner.config.virtual_root) / site
-        return any(_path_uid(root / layer) == peer_uid for layer in ("shadow", "fst"))
+        return self._uid_owns_site(site, peer_uid)
 
     def watchdog_status(self) -> dict[str, Any]:
         running = bool(self._watch_thread and self._watch_thread.is_alive())
@@ -656,6 +949,7 @@ class Daemon:
                 list(self.config.watch_paths),
                 self._on_watch_event,
                 debounce=self.config.watch_debounce,
+                on_overflow=self._on_watch_overflow,
             )
         except OSError as exc:
             self._watchdog_error = str(exc)
@@ -676,6 +970,70 @@ class Daemon:
         self._watch_stop.set()
         if self._watch_thread is not None:
             self._watch_thread.join(timeout=3)
+        with self._overflow_lock:
+            overflow_thread = self._overflow_thread
+        if overflow_thread is not None:
+            overflow_thread.join(timeout=1.0)
+
+    def _on_watch_overflow(self) -> None:
+        with self._overflow_lock:
+            self._overflow_pending = True
+            if self._overflow_running:
+                return
+            self._overflow_running = True
+        thread = threading.Thread(
+            target=self._run_overflow_recovery,
+            name="a360-overflow-recovery",
+            daemon=True,
+        )
+        with self._overflow_lock:
+            self._overflow_thread = thread
+        thread.start()
+
+    def _run_overflow_recovery(self) -> None:
+        try:
+            while not self._watch_stop.is_set():
+                with self._overflow_lock:
+                    if not self._overflow_pending:
+                        self._overflow_running = False
+                        return
+                    self._overflow_pending = False
+                targets: list[tuple[str, Path]] = []
+                virtual_root = Path(self.scanner.config.virtual_root).resolve(strict=False)
+                for watch_path in self.config.watch_paths:
+                    if self._watch_stop.is_set():
+                        break
+                    resolved_watch = Path(watch_path).resolve(strict=False)
+                    if resolved_watch == virtual_root:
+                        webroots = self._site_webroots()
+                        if webroots:
+                            targets.extend(webroots)
+                            continue
+                    site = SitePathResolver(self.scanner.config.virtual_root).resolve(watch_path).site
+                    targets.append((site, Path(watch_path)))
+
+                for site, target in targets:
+                    if self._watch_stop.is_set():
+                        break
+                    if site and not self._acquire_scan(site):
+                        continue
+                    try:
+                        report = self.scanner.scan(target)
+                        self._apply_whitelist(report)
+                        new_incidents = list(self._record_report_incidents(report, site))
+                        self._notify_incidents(new_incidents)
+                    except Exception:
+                        pass
+                    finally:
+                        if site:
+                            self._release_scan(site)
+
+                with self._watch_lock:
+                    self._watch_counts["overflow_recoveries"] += 1
+        finally:
+            with self._overflow_lock:
+                self._overflow_running = False
+                self._overflow_thread = None
 
     def _canonical_path(self, path: str | Path) -> str:
         """Ruta en la vista fst/ para que whitelist, caché e incidentes coincidan.
@@ -754,13 +1112,12 @@ class Daemon:
         disabled_ids = self.state.list_waf_rules(site)
         try:
             if disabled_ids:
-                path.write_text(
+                content = (
                     "# Generado por Antivirus360 (panel): no editar a mano.\n"
                     "# Excepciones ModSecurity para este sitio.\n"
-                    "SecRuleRemoveById " + " ".join(disabled_ids) + "\n",
-                    encoding="utf-8",
-                )
-                os.chmod(path, 0o644)
+                    "SecRuleRemoveById " + " ".join(disabled_ids) + "\n"
+                ).encode("utf-8")
+                atomic_write(path, content, mode=0o644)
             elif path.exists():
                 path.unlink()
             if self.config.httpd_reload:
@@ -772,7 +1129,7 @@ class Daemon:
                 if previous is None:
                     path.unlink(missing_ok=True)
                 else:
-                    path.write_bytes(previous)
+                    atomic_write(path, previous, mode=0o644)
             except OSError:
                 pass
             return {"ok": False, "error": f"no se pudo aplicar (sin cambios): {exc}"}
@@ -789,13 +1146,32 @@ class Daemon:
         if reload_proc.returncode != 0:
             raise RuntimeError("no se pudo recargar httpd")
 
-    def _site_docroot(self, site: str) -> Path | None:
+    def _site_webroot(self, site: str) -> Path | None:
         for name, webroot in self._site_webroots():
-            if name != site:
-                continue
-            html = webroot / "html"
-            return html if html.is_dir() else webroot
+            if name == site:
+                return webroot
         return None
+
+    def _site_docroots(self, site: str) -> list[Path]:
+        webroot = self._site_webroot(site)
+        if webroot is None:
+            return []
+        roots: list[Path] = []
+        html = webroot / "html"
+        if html.is_dir() and not html.is_symlink():
+            roots.append(html)
+        for child in sorted(webroot.iterdir()):
+            if child.name == "html" or child.name.startswith("."):
+                continue
+            if child.is_dir() and not child.is_symlink():
+                roots.append(child)
+        if not roots:
+            roots.append(webroot)
+        return roots
+
+    def _site_docroot(self, site: str) -> Path | None:
+        docroots = self._site_docroots(site)
+        return docroots[0] if docroots else None
 
     def _site_webroots(self) -> list[tuple[str, Path]]:
         return site_webroots(self.scanner.config.virtual_root)
@@ -913,6 +1289,28 @@ class Daemon:
         waf = self.state.prune_waf_events(self.config.retention_days)
         return {"comparisons": comparisons, "cache": cache, "vault": vault, "waf": waf}
 
+    def _ingest_waf_once(self) -> dict[str, Any]:
+        with self._waf_ingest_lock:
+            domains = site_domains(self.scanner.config.virtual_root)
+            events = collect_events(self.config.waf_logs, domains)
+            return ingest_events(
+                self.state, events, auto_ban=self.config.waf_auto_ban
+            )
+
+    async def _waf_loop(self) -> None:
+        interval = self.config.waf_poll_interval
+        if not self.config.waf_auto_ban or interval <= 0:
+            return
+        try:
+            while True:
+                await asyncio.sleep(interval)
+                try:
+                    await asyncio.to_thread(self._ingest_waf_once)
+                except Exception:
+                    pass
+        except asyncio.CancelledError:
+            return
+
     async def _prune_loop(self) -> None:
         interval = self.config.prune_interval
         if interval <= 0:
@@ -921,7 +1319,7 @@ class Daemon:
             while True:
                 await asyncio.sleep(interval)
                 try:
-                    self._prune_state()
+                    await asyncio.to_thread(self._prune_state)
                 except Exception:
                     pass
         except asyncio.CancelledError:
@@ -945,8 +1343,9 @@ class Daemon:
             return {"ok": False, "error": "no existe el archivo"}
         data = target.read_bytes()
         digest = hashlib.sha256(data).hexdigest()
-        row_id = self.state.add_hash(digest, path=str(target), size=len(data))
-        self._refresh_hash_blacklist()
+        with self._rules_lock:
+            row_id = self.state.add_hash(digest, path=str(target), size=len(data))
+            self._refresh_hash_blacklist()
         return {"ok": True, "data": {"id": row_id, "sha256": digest, "path": str(target)}}
 
     def _schedule_uninstall(self) -> dict[str, Any]:
@@ -987,7 +1386,9 @@ class Daemon:
                 if not self.state.is_whitelisted(canonical, result.sha256, finding.rule_id)
             ]
 
-    def _clean_path(self, path: Path, site: str) -> dict[str, Any]:
+    def _clean_path(
+        self, path: Path, site: str, *, expected_sha256: str | None = None
+    ) -> dict[str, Any]:
         """Aplica extirpaciones AST de alta confianza o cuarentena, con copia previa en el Vault."""
         try:
             path = resolve_within(path, self.scanner.config.virtual_root)
@@ -998,6 +1399,14 @@ class Daemon:
         skipped: list[dict[str, Any]] = []
         errors: list[str] = []
         for result in report.results:
+            had_findings = bool(result.findings)
+            if had_findings:
+                canonical = self._canonical_path(result.path)
+                result.findings = [
+                    finding
+                    for finding in result.findings
+                    if not self.state.is_whitelisted(canonical, result.sha256, finding.rule_id)
+                ]
             removal = (result.ast or {}).get("removal")
             ranges = removal.get("ranges") if isinstance(removal, dict) else None
             if not isinstance(ranges, list):
@@ -1010,6 +1419,14 @@ class Daemon:
                 "ranges": len(ranges),
                 "rule_ids": rule_ids,
             }
+            if had_findings and not result.findings:
+                record["reason"] = "aprobado en lista blanca"
+                skipped.append(record)
+                continue
+            if expected_sha256 and path.is_file() and result.sha256.lower() != expected_sha256:
+                record["reason"] = "el archivo cambió desde la detección"
+                skipped.append(record)
+                continue
             quarantine_reason: str | None = None
             if getattr(result, "kind", "other") == "php_disguised":
                 quarantine_reason = "archivo no-PHP con código PHP"
@@ -1112,9 +1529,11 @@ class Daemon:
         }
 
     def _notify_incidents(self, incidents: list[dict[str, Any]]) -> None:
-        if not incidents or not self.notify.enabled or not self.notify.admin_email:
+        with self._notify_lock:
+            notify = self.notify
+        if not incidents or not notify.enabled or not notify.admin_email:
             return
-        result = notify_incidents(self.notify, incidents)
+        result = notify_incidents(notify, incidents)
         if not result.get("sent"):
             print(f"a360: aviso por correo no enviado: {result.get('error', result.get('detail', ''))}", file=sys.stderr)
 
@@ -1126,18 +1545,21 @@ class Daemon:
         if enabled and not email:
             return {"ok": False, "error": "indica un correo para activar los avisos"}
         config = NotifyConfig(admin_email=email, enabled=enabled)
-        try:
-            save_notify_config(config, self.config.notify_file)
-        except OSError as exc:
-            return {"ok": False, "error": f"no se pudo guardar la configuración: {exc}"}
-        self.notify = config
+        with self._notify_lock:
+            try:
+                save_notify_config(config, self.config.notify_file)
+            except OSError as exc:
+                return {"ok": False, "error": f"no se pudo guardar la configuración: {exc}"}
+            self.notify = config
         return {"ok": True, "data": config.to_dict()}
 
     def _notify_test(self) -> dict[str, Any]:
-        self.notify = load_notify_config(self.config.notify_file)
-        if not self.notify.admin_email:
+        with self._notify_lock:
+            self.notify = load_notify_config(self.config.notify_file)
+            notify = self.notify
+        if not notify.admin_email:
             return {"ok": False, "error": "configura primero el correo del administrador"}
-        result = send_test(NotifyConfig(admin_email=self.notify.admin_email, enabled=True))
+        result = send_test(NotifyConfig(admin_email=notify.admin_email, enabled=True))
         if not result.get("sent"):
             return {"ok": False, "error": str(result.get("error", "no se pudo enviar el correo"))}
         return {"ok": True, "data": result}
@@ -1207,7 +1629,6 @@ class Daemon:
                 pass
 
         sock = self.config.socket_path
-        self._dispatch_lock = asyncio.Lock()
         sock.parent.mkdir(parents=True, exist_ok=True)
         if sock.exists():
             if stat.S_ISSOCK(sock.stat().st_mode):
@@ -1228,16 +1649,27 @@ class Daemon:
                 pass
         self._start_watchdog()
         try:
-            self._prune_state()
+            await asyncio.to_thread(self._prune_state)
         except Exception:
             pass
         prune_task = asyncio.create_task(self._prune_loop())
+        waf_task = (
+            asyncio.create_task(self._waf_loop())
+            if self.config.waf_auto_ban and self.config.waf_poll_interval > 0
+            else None
+        )
         try:
             async with server:
                 await self._stop.wait()
         finally:
             prune_task.cancel()
+            if waf_task is not None:
+                waf_task.cancel()
             self._stop_watchdog()
+            with self._jobs_lock:
+                pending_jobs = list(self._job_threads)
+            for thread in pending_jobs:
+                thread.join(timeout=0.5)
             self.state.close()
             try:
                 sock.unlink()
@@ -1265,18 +1697,17 @@ class Daemon:
                     await _send(writer, {"ok": False, "error": "se esperaba un objeto JSON"})
                     continue
                 try:
-                    request = self.authenticate(request)
+                    request, auth_scope = self.authenticate_with_scope(request)
                 except EnvelopeError as exc:
                     await _send(writer, {"ok": False, "error": str(exc)})
                     continue
                 command = request.get("cmd")
-                if command in {"scan", "compare_sites"}:
-                    response = await asyncio.to_thread(self.dispatch, request, peer_uid)
-                elif command in BLOCKING_COMMANDS and self._dispatch_lock is not None:
-                    async with self._dispatch_lock:
-                        response = await asyncio.to_thread(self.dispatch, request, peer_uid)
+                if command in {"scan", "compare_sites"} or command in BLOCKING_COMMANDS:
+                    response = await asyncio.to_thread(
+                        self.dispatch, request, peer_uid, auth_scope
+                    )
                 else:
-                    response = self.dispatch(request, peer_uid)
+                    response = self.dispatch(request, peer_uid, auth_scope)
                 await _send(writer, response)
                 if command == "shutdown" and response.get("ok") and self._stop is not None:
                     self._stop.set()

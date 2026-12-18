@@ -277,3 +277,30 @@ def test_download_package_tries_localized_then_falls_back(tmp_path: Path, monkey
     assert seen[0].endswith("wordpress-6.7.1-es_ES.tar.gz")
     assert seen[1].endswith("wordpress-6.7.1.tar.gz")
     assert package.read_bytes() == b"tarball"
+
+
+def test_restore_skips_unsafe_relative_paths(tmp_path: Path) -> None:
+    from antivirus360.cms.wordpress import WpFileStatus, WpInstallation, WpVerifyReport
+
+    root = tmp_path / "wp"
+    files = _make_wp(root)
+    cache = tmp_path / "cache"
+    _write_manifest(cache, files)
+    package = _make_package(tmp_path / "wp.tar.gz", files)
+    report = WpVerifyReport(
+        installation=WpInstallation(root=root, version="6.7.1", locale="en_US"),
+        modified=[WpFileStatus(path="../evil.php", status="modified")],
+        missing=[WpFileStatus(path="/etc/passwd", status="missing")],
+    )
+    result = restore_wordpress(
+        report,
+        [*report.modified, *report.missing],
+        cache_dir=cache,
+        vault=Vault(tmp_path / "vault"),
+        package_path=package,
+        dry_run=False,
+    )
+    assert result["restored"] == []
+    assert "../evil.php" in result["skipped"]
+    assert "/etc/passwd" in result["skipped"]
+

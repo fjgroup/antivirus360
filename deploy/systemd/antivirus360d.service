@@ -8,7 +8,7 @@ Wants=network.target
 Type=simple
 User=root
 Group=root
-ExecStart=/opt/antivirus360/venv/bin/python -m antivirus360 daemon run --socket /.socket/antivirus360/daemon.sock --state-db /var/lib/antivirus360/state.db --socket-group root --watch /home/virtual --retention-days 180 --secret-file /etc/antivirus360/panel.secret --notify-file /etc/antivirus360/notify.json --php-worker /opt/antivirus360/php-ast-worker/bin/worker.php
+ExecStart=/opt/antivirus360/venv/bin/python -m antivirus360 daemon run --socket /.socket/antivirus360/daemon.sock --state-db /var/lib/antivirus360/state.db --socket-group root --watch /home/virtual --retention-days 180 --secret-file /etc/antivirus360/panel.secret --panel-token-file /etc/antivirus360/panel.token --tokens-dir /etc/antivirus360/tokens --notify-file /etc/antivirus360/notify.json --php-worker /opt/antivirus360/php-ast-worker/bin/worker.php --php-workers 2
 ExecStartPre=/bin/mkdir -p /.socket/antivirus360
 Restart=on-failure
 RestartSec=5
@@ -30,7 +30,7 @@ ProtectSystem=full
 # El prefijo '-' evita que el daemon no arranque si alguno no está instalado.
 # /etc/httpd/conf contiene los include por sitio donde el panel escribe sus
 # excepciones WAF (SecRuleRemoveById).
-ReadWritePaths=/var/lib/antivirus360 /run/antivirus360 /.socket/antivirus360 /etc/antivirus360 /etc/httpd/conf -/run/mysqld -/run/clamd.scan -/var/spool/postfix
+ReadWritePaths=/var/lib/antivirus360 /run/antivirus360 /.socket/antivirus360 /etc/antivirus360 /etc/httpd/conf -/var/lib/clamav -/run/mysqld -/run/clamd.scan -/var/spool/postfix
 ProtectHome=false
 # Hardening adicional: solo las capacidades necesarias (fanotify usa SYS_ADMIN;
 # la limpieza conserva dueño/permisos con CHOWN/FOWNER y DAC para leer sitios).

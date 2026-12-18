@@ -129,3 +129,21 @@ def test_daemon_scan_all_and_analyze(tmp_path: Path, monkeypatch) -> None:
     assert calls[0]["cmd"] == "scan"
     assert cli._daemon_analyze(tmp_path / "sock") == 1
     assert calls[-1]["cmd"] == "compare_sites"
+
+
+def test_cli_tokens_issue_list_revoke(tmp_path: Path, capsys) -> None:
+    tokens_dir = tmp_path / "tokens"
+    assert main(["tokens", "issue", "--site", "site3", "--tokens-dir", str(tokens_dir), "--json"]) == 0
+    issued = json.loads(capsys.readouterr().out)
+    assert issued["site"] == "site3"
+    assert len(issued["token"]) == 64
+
+    assert main(["tokens", "list", "--tokens-dir", str(tokens_dir), "--json"]) == 0
+    listed = json.loads(capsys.readouterr().out)
+    assert [row["site"] for row in listed] == ["site3"]
+
+    assert main(["tokens", "revoke", "--site", "site3", "--tokens-dir", str(tokens_dir), "--json"]) == 0
+    revoked = json.loads(capsys.readouterr().out)
+    assert revoked == {"site": "site3", "revoked": True}
+    assert main(["tokens", "revoke", "--site", "site3", "--tokens-dir", str(tokens_dir)]) == 1
+

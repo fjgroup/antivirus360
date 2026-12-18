@@ -12,22 +12,30 @@ install -m 0644 "$SRC/apps/antivirus360/application.yml" "$APNSCP_ROOT/apps/anti
 install -m 0644 "$SRC/apps/antivirus360/antivirus360.php" "$APNSCP_ROOT/apps/antivirus360/"
 install -m 0644 "$SRC/apps/antivirus360/routes.php" "$APNSCP_ROOT/apps/antivirus360/"
 install -m 0644 "$SRC/apps/antivirus360/views/index.blade.php" "$APNSCP_ROOT/apps/antivirus360/views/"
-# Inyecta el secreto compartido (solo hexadecimal) en el módulo instalado.
-SECRET_FILE=${A360_CONFIG_DIR:-/etc/antivirus360}/panel.secret
-if [ ! -r "$SECRET_FILE" ]; then
-  echo "ERROR: no se puede leer $SECRET_FILE; instala antes el daemon (deploy/install-daemon.sh)" >&2
+# Inyecta el token HMAC propio del panel (panel.token) y su key_id ("panel")
+# sin exponer nunca el secreto de root (panel.secret) al módulo PHP.
+CONFIG_DIR=${A360_CONFIG_DIR:-/etc/antivirus360}
+TOKEN_FILE="$CONFIG_DIR/panel.token"
+KEY_ID="panel"
+if [ ! -r "$TOKEN_FILE" ]; then
+  TOKEN_FILE="$CONFIG_DIR/panel.secret"
+  KEY_ID="legacy"
+fi
+if [ ! -r "$TOKEN_FILE" ]; then
+  echo "ERROR: no se puede leer $CONFIG_DIR/panel.token ni $CONFIG_DIR/panel.secret; instala antes el daemon (deploy/install-daemon.sh)" >&2
   exit 1
 fi
-SECRET=$(tr -d '\r\n' < "$SECRET_FILE")
+SECRET=$(tr -d '\r\n' < "$TOKEN_FILE")
 case "$SECRET" in
   "" | *[!0-9a-fA-F]*)
-    echo "ERROR: $SECRET_FILE debe contener un secreto hexadecimal no vacío" >&2
+    echo "ERROR: $TOKEN_FILE debe contener un secreto hexadecimal no vacío" >&2
     exit 1
     ;;
 esac
-# El módulo contiene el secreto HMAC: solo root y el grupo del panel pueden leerlo.
-(umask 077; sed "s|__A360_HMAC_SECRET__|$SECRET|g" \
-  "$SRC/modules/antivirus360.php" > "$APNSCP_ROOT/lib/modules/antivirus360.php")
+# El módulo contiene el token HMAC del panel: solo root y el grupo del panel pueden leerlo.
+(umask 077; sed -e "s|__A360_HMAC_SECRET__|$SECRET|g" \
+    -e "s|__A360_KEY_ID__|$KEY_ID|g" \
+    "$SRC/modules/antivirus360.php" > "$APNSCP_ROOT/lib/modules/antivirus360.php")
 if getent group apnscp >/dev/null 2>&1; then
   chown root:apnscp "$APNSCP_ROOT/lib/modules/antivirus360.php"
 else

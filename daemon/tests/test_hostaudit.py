@@ -103,3 +103,45 @@ def test_run_host_audit_collects_sections(tmp_path: Path) -> None:
     assert payload["issues"] >= 1
     assert "site1" in payload["inventory"]["sites"]
     assert payload["inventory"]["mail_queue"] == {"site1": 0}
+
+
+def test_audit_php_ini_persistence_and_suid_files(tmp_path: Path) -> None:
+    import stat as stat_mod
+
+    from antivirus360.hostaudit import audit_php_ini_persistence, audit_suid_files
+
+    root = tmp_path / "site1" / "fst"
+    www = root / "var" / "www" / "html"
+    www.mkdir(parents=True)
+    (www / ".user.ini").write_text(
+        "; comentario\n"
+        "auto_prepend_file = /tmp/.backdoor.php\n"
+        "allow_url_include = On\n",
+        encoding="utf-8",
+    )
+    (www / ".htaccess").write_text(
+        "# clean\nphp_value auto_append_file /var/tmp/x.php\n",
+        encoding="utf-8",
+    )
+    (www / "php.ini").write_text('auto_prepend_file = none\nallow_url_include = "1"\n', encoding="utf-8")
+
+    # Directorio SGID legítimo (no debe disparar) y binario SUID sospechoso (sí dispara).
+    sgid_dir = www / "uploads"
+    sgid_dir.mkdir()
+    sgid_dir.chmod(0o2755)
+    suid_bin = www / ".cache_sh"
+    suid_bin.write_bytes(b"#!/bin/sh\nid\n")
+    suid_bin.chmod(0o4755)
+
+    ini_findings, inspected = audit_php_ini_persistence([("site1", root)])
+    assert inspected == 3
+    ini_rules = [item.rule_id for item in ini_findings]
+    assert ini_rules.count("A360-HOST-PHP-PREPEND") == 2
+    assert ini_rules.count("A360-HOST-PHP-URL-INCLUDE") == 2
+
+    suid_findings = audit_suid_files([("site1", root)])
+    assert len(suid_findings) == 1
+    assert suid_findings[0].rule_id == "A360-HOST-SUID-FILE"
+    assert suid_findings[0].site == "site1"
+    assert stat_mod.S_ISREG(suid_bin.stat().st_mode)
+

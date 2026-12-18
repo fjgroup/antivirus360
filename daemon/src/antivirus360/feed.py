@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -28,6 +29,7 @@ from . import __version__
 
 YARA_SUFFIXES = (".yar", ".yara")
 CLAMAV_SUFFIXES = (".hdb", ".ndb", ".ldb", ".hsb", ".mdb", ".cdb", ".sdb")
+MAX_FEED_BYTES = 64 * 1024 * 1024
 
 
 class FeedError(RuntimeError):
@@ -192,6 +194,7 @@ def update_from_urls(
 def _extract(content: bytes, destination: Path, suffixes: tuple[str, ...]) -> int:
     destination.mkdir(parents=True, exist_ok=True)
     count = 0
+    total_bytes = 0
     try:
         archive = zipfile.ZipFile(io.BytesIO(content))
     except zipfile.BadZipFile as exc:
@@ -205,12 +208,115 @@ def _extract(content: bytes, destination: Path, suffixes: tuple[str, ...]) -> in
                 raise FeedError(f"ruta insegura en el ZIP: {info.filename}")
             if not name.name.lower().endswith(suffixes):
                 continue
+            total_bytes += info.file_size
+            if total_bytes > MAX_FEED_BYTES:
+                raise FeedError("el archivo del feed excede el tamaño máximo descomprimido")
+            data = archive.read(info)
+            if len(data) > MAX_FEED_BYTES:
+                raise FeedError("el archivo del feed excede el tamaño máximo descomprimido")
             parts = name.parts
             # Se acepta tanto "a.yar" como "yara/a.yar" (o "clamav/x.ldb").
             if len(parts) > 1 and parts[0].lower() in {"yara", "rules", "clamav", "signatures"}:
                 parts = parts[1:]
             target = destination.joinpath(*parts)
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(archive.read(info))
+            target.write_bytes(data)
             count += 1
     return count
+
+
+def sync_clamav_signatures(
+    clamav_dir: str | Path,
+    db_dir: str | Path = "/var/lib/clamav",
+    *,
+    reload_cmd: list[str] | None = None,
+) -> dict[str, Any]:
+    """Sincroniza firmas firmadas ``a360-*`` hacia ClamAV y recarga ``clamd`` si cambian."""
+    source = Path(clamav_dir)
+    dest = Path(db_dir)
+    if not source.is_dir():
+        return {"synced": 0, "removed": 0, "unchanged": 0, "reloaded": False, "skipped": "sin firmas"}
+    if not dest.is_dir() or not os.access(dest, os.W_OK):
+        return {
+            "synced": 0,
+            "removed": 0,
+            "unchanged": 0,
+            "reloaded": False,
+            "skipped": f"directorio no disponible: {dest}",
+        }
+
+    expected: dict[str, Path] = {}
+    for item in sorted(source.rglob("*")):
+        if item.is_symlink() or not item.is_file():
+            continue
+        if not item.name.lower().endswith(CLAMAV_SUFFIXES):
+            continue
+        rel = "-".join(item.relative_to(source).parts)
+        expected[f"a360-{rel}"] = item
+
+    copied = 0
+    unchanged = 0
+    for target_name, src_file in expected.items():
+        data = src_file.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        dest_file = dest / target_name
+        if dest_file.is_file() and not dest_file.is_symlink():
+            try:
+                if hashlib.sha256(dest_file.read_bytes()).hexdigest() == digest:
+                    unchanged += 1
+                    continue
+            except OSError:
+                pass
+        tmp_path: str | None = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=dest, prefix=".a360-clam-", delete=False) as handle:
+                tmp_path = handle.name
+                handle.write(data)
+            os.chmod(tmp_path, 0o644)
+            os.replace(tmp_path, dest_file)
+            tmp_path = None
+            copied += 1
+        finally:
+            if tmp_path is not None:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+
+    removed = 0
+    for existing in list(dest.glob("a360-*")):
+        if existing.is_symlink() or not existing.is_file():
+            continue
+        if not existing.name.lower().endswith(CLAMAV_SUFFIXES):
+            continue
+        if existing.name not in expected:
+            try:
+                existing.unlink()
+                removed += 1
+            except OSError:
+                pass
+
+    reloaded = False
+    reload_error = ""
+    if copied > 0 or removed > 0:
+        cmd = reload_cmd or ["clamdscan", "--reload"]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            if proc.returncode == 0:
+                reloaded = True
+            else:
+                detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+                reload_error = detail[-1] if detail else f"exit {proc.returncode}"
+        except (OSError, subprocess.SubprocessError) as exc:
+            reload_error = str(exc)
+
+    payload: dict[str, Any] = {
+        "synced": copied,
+        "removed": removed,
+        "unchanged": unchanged,
+        "reloaded": reloaded,
+        "dest": str(dest),
+    }
+    if reload_error:
+        payload["reload_error"] = reload_error
+    return payload

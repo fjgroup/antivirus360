@@ -78,6 +78,7 @@ class PymysqlDatabase:
     ) -> Iterator[dict[str, Any]]:
         selected = ", ".join(_q(column) for column in columns)
         order = ", ".join(_q(column) for column in key_columns)
+        order_clause = f" ORDER BY {order}" if order else ""
         keyset = bool(key_columns) and all(column in columns for column in key_columns)
         last: list[Any] | None = None
         offset = 0
@@ -89,11 +90,14 @@ class PymysqlDatabase:
                     "(" + ", ".join(_q(column) for column in key_columns) + ") > ("
                     + ", ".join(["%s"] * len(key_columns)) + ")"
                 )
-                query = f"SELECT {selected} FROM {_q(table)} WHERE {where} ORDER BY {order} LIMIT %s"
+                query = f"SELECT {selected} FROM {_q(table)} WHERE {where}{order_clause} LIMIT %s"
                 params: tuple[Any, ...] = (*last, batch)
-            else:
-                query = f"SELECT {selected} FROM {_q(table)} ORDER BY {order} LIMIT %s"
+            elif keyset:
+                query = f"SELECT {selected} FROM {_q(table)}{order_clause} LIMIT %s"
                 params = (batch,)
+            else:
+                query = f"SELECT {selected} FROM {_q(table)}{order_clause} LIMIT %s OFFSET %s"
+                params = (batch, offset)
             with self.connection.cursor() as cursor:
                 cursor.execute(query, params)
                 rows = cursor.fetchall()

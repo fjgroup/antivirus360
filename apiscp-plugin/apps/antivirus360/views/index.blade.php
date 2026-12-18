@@ -3,7 +3,18 @@
 @section('content')
 @php
     $isAdmin = \UCard::get()->is('admin');
+    $isSite = \UCard::get()->is('site');
+    $hasPanelAccess = $isAdmin || $isSite;
+@endphp
+
+@if (!$hasPanelAccess)
+    <div class="alert alert-warning">
+        <i class="fa fa-lock"></i> Esta herramienta está disponible únicamente para el propietario del sitio o el administrador.
+    </div>
+@else
+@php
     $status = $Page->getStatus();
+    $hasSiteContext = !$isAdmin || !empty($status['site']);
     $incidents = $Page->getIncidents();
     $vault = $Page->getVaultEntries();
     $whitelist = $isAdmin ? [] : $Page->getWhitelist();
@@ -35,21 +46,37 @@
     $cmsResult = \Session::get('a360_cms');
     $dbResult = \Session::get('a360_db');
     $dbApplyResult = \Session::get('a360_db_apply');
+    $activeScanJobId = !$isAdmin ? (string) (\Session::get('a360_scan_job_id') ?? '') : '';
 @endphp
 
 <div class="row mb-3">
     <div class="col-12 d-flex flex-wrap justify-content-between align-items-center">
         <h2 class="mb-0"><i class="fa fa-shield mr-1"></i> Antivirus360</h2>
         @if (!$isAdmin)
-            <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/scan" class="mb-0">
+            <form id="a360-scan-form" method="POST" action="{{ \Template_Engine::app('antivirus360') }}/scan" class="mb-0"
+                  data-base-url="{{ \Template_Engine::app('antivirus360') }}"
+                  data-active-job="{{ $activeScanJobId }}">
                 <input type="hidden" name="_token" value="{{ \Session::get(\Auth_UI::CSRF_KEY, '') }}">
-                <button type="submit" class="btn btn-primary">
+                <button id="a360-scan-btn" type="submit" class="btn btn-primary">
                     <i class="fa fa-search"></i> Escanear mi sitio
                 </button>
             </form>
         @endif
     </div>
 </div>
+
+@if (!$isAdmin)
+<div id="a360-scan-progress" class="alert alert-info {{ $activeScanJobId !== '' ? '' : 'd-none' }}" role="status">
+    <div class="d-flex justify-content-between align-items-center mb-1">
+        <strong><i class="fa fa-spinner fa-spin mr-1"></i> <span id="a360-scan-title">Escaneando sitio…</span></strong>
+        <span id="a360-scan-count" class="small">0 archivo(s)</span>
+    </div>
+    <div class="progress mb-1">
+        <div id="a360-scan-bar" class="progress-bar progress-bar-striped progress-bar-animated w-100" role="progressbar"></div>
+    </div>
+    <div id="a360-scan-path" class="small text-muted text-truncate"></div>
+</div>
+@endif
 
 @if (!$isAdmin && !empty($incidents))
     <div class="alert alert-info small">
@@ -470,7 +497,9 @@
                             <th>Motor</th>
                             <th>Regla</th>
                             <th>IP</th>
-                            <th>Sitio</th>
+                            @if ($isAdmin)
+                                <th>Sitio</th>
+                            @endif
                             <th>Ruta</th>
                         </tr>
                     </thead>
@@ -484,7 +513,9 @@
                                     <span class="text-muted">{{ $event['severity'] ?? '' }}</span>
                                 </td>
                                 <td>{{ $event['ip'] ?? '' }}</td>
-                                <td>{{ $event['site'] ?? '' }}</td>
+                                @if ($isAdmin)
+                                    <td>{{ $event['site'] ?? '' }}</td>
+                                @endif
                                 <td class="text-break">{{ $event['uri'] ?? '' }}</td>
                             </tr>
                         @endforeach
@@ -500,66 +531,87 @@
         <i class="fa fa-database"></i> CMS y base de datos
     </div>
     <div class="card-body">
-        <div class="d-flex flex-wrap mb-2">
-            <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/cms-verify"
-                  class="mr-2 mb-2">
-                <input type="hidden" name="_token" value="{{ $csrf }}">
-                <button type="submit" class="btn btn-sm btn-outline-primary">
-                    <i class="fa fa-wordpress"></i> Verificar CMS
-                </button>
-            </form>
-            <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/db-scan"
-                  class="mb-2">
-                <input type="hidden" name="_token" value="{{ $csrf }}">
-                <button type="submit" class="btn btn-sm btn-outline-primary">
-                    <i class="fa fa-search"></i> Escanear base de datos
-                </button>
-            </form>
-        </div>
+        @if (!$hasSiteContext)
+            <p class="small text-muted mb-2">
+                Entra en una cuenta de sitio desde Nexus (<i class="fa fa-sign-in"></i>) para verificar su CMS y escanear su base de datos.
+            </p>
+        @else
+            <div class="d-flex flex-wrap mb-2">
+                <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/cms-verify"
+                      class="mr-2 mb-2">
+                    <input type="hidden" name="_token" value="{{ $csrf }}">
+                    <button type="submit" class="btn btn-sm btn-outline-primary">
+                        <i class="fa fa-wordpress"></i> Verificar CMS
+                    </button>
+                </form>
+                <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/db-scan"
+                      class="mb-2">
+                    <input type="hidden" name="_token" value="{{ $csrf }}">
+                    <button type="submit" class="btn btn-sm btn-outline-primary">
+                        <i class="fa fa-search"></i> Escanear base de datos
+                    </button>
+                </form>
+            </div>
+        @endif
 
         @if (is_array($cmsResult))
             @if (isset($cmsResult['error']))
                 <div class="alert alert-warning small mb-2">{{ $cmsResult['error'] }}</div>
-            @elseif (isset($cmsResult['report']))
-                @php $report = $cmsResult['report']; @endphp
-                <div class="small mb-2">
-                    <strong>{{ ucfirst($cmsResult['cms'] ?? 'CMS') }}</strong>
-                    {{ $report['version'] ?? '' }}
-                    · modificados: {{ count($report['modified'] ?? []) }}
-                    · faltantes: {{ count($report['missing'] ?? []) }}
-                    · extraños: {{ count($report['extra'] ?? []) }}
-                    @if (!empty($report['error']))
-                        <span class="text-danger">{{ $report['error'] }}</span>
-                    @endif
-                </div>
-                @if (isset($cmsResult['addons']))
-                    @php $addons = $cmsResult['addons']; @endphp
-                    <div class="small mb-2">
-                        Plugins: {{ count($addons['plugins'] ?? []) }}
-                        · Temas: {{ count($addons['themes'] ?? []) }}
-                        · problemas: {{ $addons['issues'] ?? 0 }}
-                        @foreach (array_merge($addons['plugins'] ?? [], $addons['themes'] ?? []) as $addon)
-                            @if (!empty($addon['issues']) || !empty($addon['error']))
-                                <div class="ml-3">
-                                    <strong>{{ $addon['kind'] ?? '' }} {{ $addon['slug'] ?? '' }}</strong>
-                                    {{ $addon['version'] ?? '' }}
-                                    @if (!empty($addon['error']))
-                                        <span class="text-danger">{{ $addon['error'] }}</span>
-                                    @else
-                                        · modificados: {{ count($addon['modified'] ?? []) }}
-                                        · faltantes: {{ count($addon['missing'] ?? []) }}
-                                        · extraños: {{ count($addon['extra'] ?? []) }}
-                                    @endif
-                                </div>
-                            @endif
-                        @endforeach
-                    </div>
-                @endif
             @else
-                <div class="small mb-2">
-                    {{ ucfirst($cmsResult['cms'] ?? 'CMS') }} detectado.
-                    {{ $cmsResult['note'] ?? '' }}
-                </div>
+                @php
+                    $cmsItems = !empty($cmsResult['installations']) && is_array($cmsResult['installations'])
+                        ? $cmsResult['installations']
+                        : [$cmsResult];
+                @endphp
+                @foreach ($cmsItems as $cmsItem)
+                    @if (isset($cmsItem['report']))
+                        @php $report = $cmsItem['report']; @endphp
+                        <div class="small mb-2">
+                            <strong>{{ ucfirst($cmsItem['cms'] ?? 'CMS') }}</strong>
+                            {{ $report['version'] ?? '' }}
+                            @if (!empty($cmsItem['root']) && count($cmsItems) > 1)
+                                <span class="text-muted">({{ $cmsItem['root'] }})</span>
+                            @endif
+                            · modificados: {{ count($report['modified'] ?? []) }}
+                            · faltantes: {{ count($report['missing'] ?? []) }}
+                            · extraños: {{ count($report['extra'] ?? []) }}
+                            @if (!empty($report['error']))
+                                <span class="text-danger">{{ $report['error'] }}</span>
+                            @endif
+                        </div>
+                        @if (isset($cmsItem['addons']))
+                            @php $addons = $cmsItem['addons']; @endphp
+                            <div class="small mb-2">
+                                Plugins: {{ count($addons['plugins'] ?? []) }}
+                                · Temas: {{ count($addons['themes'] ?? []) }}
+                                · problemas: {{ $addons['issues'] ?? 0 }}
+                                @foreach (array_merge($addons['plugins'] ?? [], $addons['themes'] ?? []) as $addon)
+                                    @if (!empty($addon['issues']) || !empty($addon['error']))
+                                        <div class="ml-3">
+                                            <strong>{{ $addon['kind'] ?? '' }} {{ $addon['slug'] ?? '' }}</strong>
+                                            {{ $addon['version'] ?? '' }}
+                                            @if (!empty($addon['error']))
+                                                <span class="text-danger">{{ $addon['error'] }}</span>
+                                            @else
+                                                · modificados: {{ count($addon['modified'] ?? []) }}
+                                                · faltantes: {{ count($addon['missing'] ?? []) }}
+                                                · extraños: {{ count($addon['extra'] ?? []) }}
+                                            @endif
+                                        </div>
+                                    @endif
+                                @endforeach
+                            </div>
+                        @endif
+                    @else
+                        <div class="small mb-2">
+                            {{ ucfirst($cmsItem['cms'] ?? 'CMS') }} detectado
+                            @if (!empty($cmsItem['root']) && count($cmsItems) > 1)
+                                <span class="text-muted">({{ $cmsItem['root'] }})</span>
+                            @endif.
+                            {{ $cmsItem['note'] ?? '' }}
+                        </div>
+                    @endif
+                @endforeach
             @endif
         @endif
 
@@ -682,7 +734,7 @@
             <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/host-audit" class="mb-2">
                 <input type="hidden" name="_token" value="{{ $csrf }}">
                 <button type="submit" class="btn btn-sm btn-outline-primary">
-                    <i class="fa fa-search"></i> Auditar cron, claves SSH, procesos y correo
+                    <i class="fa fa-search"></i> Auditar cron, SSH, PHP ini, SUID, procesos y correo
                 </button>
             </form>
             @if (is_array($hostAudit))
@@ -693,6 +745,8 @@
                         hallazgos: <strong>{{ $hostAudit['issues'] ?? 0 }}</strong>
                         · claves SSH inventariadas:
                         {{ count($hostAudit['inventory']['authorized_keys'] ?? []) }}
+                        · ini PHP: {{ (int) ($hostAudit['inventory']['php_ini_files'] ?? 0) }}
+                        · SUID/SGID: {{ (int) ($hostAudit['inventory']['suid_files'] ?? 0) }}
                     </div>
                     @foreach (($hostAudit['findings'] ?? []) as $finding)
                         <div class="small">
@@ -709,7 +763,6 @@
         </div>
     </div>
 @endif
-
 <div class="card mt-3 border-danger">
     <div class="card-header text-danger">
         <i class="fa fa-trash"></i> Desinstalar Antivirus360
@@ -860,5 +913,119 @@
         @endif
     </div>
 </div>
+@endif
+@if (!$isAdmin)
+<script>
+(function () {
+    var form = document.getElementById('a360-scan-form');
+    if (!form || !window.fetch) {
+        return;
+    }
+    var baseUrl = form.getAttribute('data-base-url') || '';
+    var btn = document.getElementById('a360-scan-btn');
+    var box = document.getElementById('a360-scan-progress');
+    var title = document.getElementById('a360-scan-title');
+    var countEl = document.getElementById('a360-scan-count');
+    var pathEl = document.getElementById('a360-scan-path');
+    var bar = document.getElementById('a360-scan-bar');
+    var timer = null;
+
+    function setRunning(running, text) {
+        if (btn) {
+            btn.disabled = running;
+        }
+        if (box && running) {
+            box.className = 'alert alert-info';
+        }
+        if (title && text) {
+            title.textContent = text;
+        }
+    }
+
+    function poll(jobId) {
+        fetch(baseUrl + '/scan-status?job_id=' + encodeURIComponent(jobId), {
+            headers: {'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest'},
+            credentials: 'same-origin'
+        })
+            .then(function (resp) { return resp.json(); })
+            .then(function (data) {
+                if (!data || !data.ok || !data.job) {
+                    setRunning(false, (data && data.error) || 'No se pudo consultar el escaneo');
+                    if (box) { box.className = 'alert alert-warning'; }
+                    return;
+                }
+                var job = data.job;
+                if (countEl) {
+                    countEl.textContent = (job.files_scanned || 0) + ' archivo(s)';
+                }
+                if (pathEl) {
+                    pathEl.textContent = job.current_path || '';
+                }
+                if (job.status === 'running') {
+                    timer = window.setTimeout(function () { poll(jobId); }, 1200);
+                    return;
+                }
+                setRunning(false);
+                if (bar) {
+                    bar.classList.remove('progress-bar-animated');
+                }
+                if (job.status === 'completed') {
+                    var res = job.result || {};
+                    var findings = res.findings_count || 0;
+                    var clam = (res.clamav && res.clamav.hits) || 0;
+                    if (box) {
+                        box.className = findings > 0 || clam > 0 ? 'alert alert-warning' : 'alert alert-success';
+                    }
+                    if (title) {
+                        title.textContent = 'Escaneo completado (' + (res.files_scanned || 0) + ' archivos, A360: ' + findings + ', ClamAV: ' + clam + '). Actualizando…';
+                    }
+                    window.setTimeout(function () { window.location.href = baseUrl; }, 800);
+                } else {
+                    if (box) { box.className = 'alert alert-danger'; }
+                    if (title) { title.textContent = 'Error en escaneo: ' + (job.error || 'fallo desconocido'); }
+                }
+            })
+            .catch(function () {
+                setRunning(false, 'Error de red consultando el progreso');
+                if (box) { box.className = 'alert alert-warning'; }
+            });
+    }
+
+    form.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        if (timer) { window.clearTimeout(timer); }
+        setRunning(true, 'Iniciando escaneo…');
+        if (countEl) { countEl.textContent = '0 archivo(s)'; }
+        if (pathEl) { pathEl.textContent = ''; }
+        var body = new FormData(form);
+        fetch(baseUrl + '/scan-start', {
+            method: 'POST',
+            body: body,
+            headers: {'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest'},
+            credentials: 'same-origin'
+        })
+            .then(function (resp) { return resp.json(); })
+            .then(function (data) {
+                if (!data || !data.ok || !data.job || !data.job.job_id) {
+                    setRunning(false, (data && data.error) || 'No se pudo iniciar el escaneo');
+                    if (box) { box.className = 'alert alert-warning'; }
+                    return;
+                }
+                setRunning(true, 'Escaneando sitio…');
+                poll(data.job.job_id);
+            })
+            .catch(function () {
+                form.submit();
+            });
+    });
+
+    var activeJob = form.getAttribute('data-active-job') || '';
+    if (activeJob) {
+        setRunning(true, 'Escaneando sitio…');
+        poll(activeJob);
+    }
+})();
+</script>
+@endif
 @endif
 @endsection

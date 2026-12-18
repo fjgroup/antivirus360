@@ -3,6 +3,7 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import os
+import stat as stat_module
 import time
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -28,7 +29,7 @@ class Scanner:
         self.file_filter = FileFilter(self.config.max_file_size)
         self.yara: YaraEngine | None = None
         if self.config.enable_yara:
-            self.yara = YaraEngine(self.config.rules_dir or default_rules_dir())
+            self.yara = YaraEngine(self._effective_rules_dirs())
         self._php: PhpAstWorker | PhpAstPool | None = None
         self._php_error: str | None = None
         if self.config.enable_php_ast:
@@ -40,17 +41,36 @@ class Scanner:
                     size=self.config.php_workers,
                     php_binary=self.config.php_binary,
                     timeout=self.config.php_timeout,
+                    max_requests=self.config.php_max_requests,
                 )
             else:
                 self._php = PhpAstWorker(
                     self.config.php_worker,
                     php_binary=self.config.php_binary,
                     timeout=self.config.php_timeout,
+                    max_requests=self.config.php_max_requests,
                 )
         # Caché opcional (StateStore): permite saltar archivos limpios ya
         # analizados con la misma versión de reglas y configuración.
         self.cache: Any | None = None
         self.rules_version = self._compute_rules_version()
+
+    def _effective_rules_dirs(self) -> tuple[Path, ...]:
+        raw: list[Path] = []
+        if self.config.rules_dir is not None:
+            raw.append(Path(self.config.rules_dir))
+        else:
+            raw.extend(default_rules_dirs())
+        raw.extend(Path(extra) for extra in self.config.extra_rules_dirs)
+        deduped: list[Path] = []
+        seen: set[Path] = set()
+        for item in raw:
+            resolved = item.resolve(strict=False)
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            deduped.append(item)
+        return tuple(deduped)
 
     def _compute_rules_version(self) -> str:
         digest = hashlib.sha256()
@@ -58,9 +78,10 @@ class Scanner:
         digest.update(b"php_ast=" + (b"1" if self._php is not None else b"0"))
         digest.update(f"min_severity={self.config.min_severity}".encode("utf-8"))
         digest.update(b"follow_symlinks=" + (b"1" if self.config.follow_symlinks else b"0"))
-        rules_dir = self.config.rules_dir or default_rules_dir()
-        if rules_dir is not None and Path(rules_dir).is_dir():
-            for rule_file in sorted(Path(rules_dir).rglob("*")):
+        for rules_dir in self._effective_rules_dirs():
+            if not rules_dir.is_dir():
+                continue
+            for rule_file in sorted(rules_dir.rglob("*")):
                 if not rule_file.is_file():
                     continue
                 digest.update(rule_file.name.encode("utf-8"))
@@ -86,7 +107,7 @@ class Scanner:
     def reload_rules(self) -> dict[str, object]:
         """Recompila YARA y refresca ``rules_version`` tras un feed firmado."""
         if self.config.enable_yara:
-            self.yara = YaraEngine(self.config.rules_dir or default_rules_dir())
+            self.yara = YaraEngine(self._effective_rules_dirs())
         self.rules_version = self._compute_rules_version()
         return self.capabilities()
 
@@ -137,28 +158,42 @@ class Scanner:
 
     def scan_file(self, path: str | Path) -> FileResult:
         candidate = Path(path)
+        if candidate.is_symlink() and not self.config.follow_symlinks:
+            return FileResult(
+                path=str(candidate),
+                logical_path=str(candidate),
+                size=0,
+                sha256="",
+                error="enlace simbólico omitido",
+            )
         # Un hash aprendido manda sobre el filtro de extensiones: si el tamaño
         # coincide con una muestra conocida, se lee y compara antes de descartar.
         if self.config.hash_blacklist and self.config.hash_blacklist_sizes:
             try:
-                size = candidate.stat().st_size
+                stat_res = candidate.stat() if self.config.follow_symlinks else candidate.lstat()
+                size = stat_res.st_size
             except OSError:
                 size = -1
             if 0 < size <= self.config.max_file_size and size in self.config.hash_blacklist_sizes:
                 try:
-                    data = candidate.read_bytes()
+                    _st, data = _read_file_limited(
+                        candidate,
+                        self.config.max_file_size + 1,
+                        follow_symlinks=self.config.follow_symlinks,
+                    )
                 except OSError:
                     data = b""
-                digest = hashlib.sha256(data).hexdigest()
-                if digest in self.config.hash_blacklist:
-                    return FileResult(
-                        path=str(candidate),
-                        logical_path=self.resolver.resolve(candidate).logical,
-                        size=size,
-                        sha256=digest,
-                        kind="other",
-                        findings=[_hash_finding()],
-                    )
+                if len(data) <= self.config.max_file_size:
+                    digest = hashlib.sha256(data).hexdigest()
+                    if digest in self.config.hash_blacklist:
+                        return FileResult(
+                            path=str(candidate),
+                            logical_path=self.resolver.resolve(candidate).logical,
+                            size=len(data),
+                            sha256=digest,
+                            kind="other",
+                            findings=[_hash_finding()],
+                        )
         decision = self.file_filter.decide(candidate)
         if not decision.scan:
             return FileResult(
@@ -173,10 +208,12 @@ class Scanner:
     def _scan_file(self, path: Path, kind: str) -> FileResult:
         resolved = self.resolver.resolve(path)
         try:
-            stat = path.stat()
+            stat, data = _read_file_limited(
+                path,
+                self.config.max_file_size + 1,
+                follow_symlinks=self.config.follow_symlinks,
+            )
             size = stat.st_size
-            with path.open("rb") as handle:
-                data = handle.read(self.config.max_file_size + 1)
         except OSError as exc:
             return FileResult(
                 path=str(path),
@@ -313,23 +350,42 @@ def _hash_finding() -> Finding:
     )
 
 
-def default_rules_dir() -> Path | None:
-    env = os.environ.get("A360_RULES_DIR")
+def default_rules_dirs() -> tuple[Path, ...]:
+    """Devuelve directorios de reglas YARA (incluidas + feed firmado), sin duplicados."""
     candidates: list[Path] = []
+    env = os.environ.get("A360_RULES_DIR")
     if env:
-        candidates.append(Path(env))
-    candidates.append(Path("/etc/antivirus360/rules"))
+        for raw in env.split(os.pathsep):
+            if raw.strip():
+                candidates.append(Path(raw.strip()))
     for parent in Path(__file__).resolve().parents:
         candidate = parent / "rules"
         if candidate.is_dir():
             candidates.append(candidate)
             break
+    candidates.append(Path("/etc/antivirus360/rules"))
+
+    resolved_dirs: list[Path] = []
+    seen: set[Path] = set()
     for candidate in candidates:
+        target: Path | None = None
         if (candidate / "yara").is_dir():
-            return candidate / "yara"
-        if candidate.name == "yara" and candidate.is_dir():
-            return candidate
-    return None
+            target = candidate / "yara"
+        elif candidate.name == "yara" and candidate.is_dir():
+            target = candidate
+        if target is None:
+            continue
+        resolved = target.resolve(strict=False)
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        resolved_dirs.append(target)
+    return tuple(resolved_dirs)
+
+
+def default_rules_dir() -> Path | None:
+    dirs = default_rules_dirs()
+    return dirs[0] if dirs else None
 
 
 def _ast_findings(ast: dict[str, object]) -> list[Finding]:
@@ -401,3 +457,24 @@ def _dedupe(findings: list[Finding]) -> list[Finding]:
         seen.add(key)
         unique.append(finding)
     return unique
+
+
+def _read_file_limited(
+    path: Path, max_bytes: int, *, follow_symlinks: bool = False
+) -> tuple[os.stat_result, bytes]:
+    if not follow_symlinks and hasattr(os, "O_NOFOLLOW"):
+        flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_BINARY", 0)
+        fd = os.open(path, flags)
+        try:
+            st = os.fstat(fd)
+            if not stat_module.S_ISREG(st.st_mode):
+                raise OSError(f"no es un archivo regular: {path}")
+            with os.fdopen(os.dup(fd), "rb") as handle:
+                return st, handle.read(max_bytes)
+        finally:
+            os.close(fd)
+    st = path.stat() if follow_symlinks else path.lstat()
+    if not stat_module.S_ISREG(st.st_mode):
+        raise OSError(f"no es un archivo regular: {path}")
+    with path.open("rb") as handle:
+        return st, handle.read(max_bytes)

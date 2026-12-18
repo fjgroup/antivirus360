@@ -38,7 +38,14 @@ from .models import ScanReport, Severity
 from .paths import SitePathResolver, site_webroots
 from .rules_check import check_rules, collect_files, render_report as render_rules_report
 from .scanner.engine import Scanner, default_rules_dir
-from .security import load_secret, sign_envelope
+from .security import (
+    DEFAULT_TOKENS_DIR,
+    issue_site_token,
+    list_site_tokens,
+    load_secret,
+    revoke_site_token,
+    sign_envelope,
+)
 from .simulate import run_simulation
 from .vault import DEFAULT_VAULT, Vault, VaultError, apply_removal
 from .watchdog import Monitor
@@ -188,6 +195,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="banea en Fail2ban las IPs públicas de eventos graves (opt-in)",
     )
     daemon_run.add_argument(
+        "--waf-poll-interval",
+        type=float,
+        default=60.0,
+        help="intervalo en segundos para ingerir logs WAF si --waf-auto-ban está activo",
+    )
+    daemon_run.add_argument(
         "--rules-feed-manifest", default="", help="URL del manifest.json firmado del feed de reglas"
     )
     daemon_run.add_argument(
@@ -209,7 +222,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--secret-file",
         type=Path,
         default=Path("/etc/antivirus360/panel.secret"),
-        help="secreto compartido para firmar peticiones (si no existe, no se exige firma)",
+        help="secreto root/CLI para firmar peticiones (si no existe ninguno, fail-closed)",
+    )
+    daemon_run.add_argument(
+        "--panel-token-file",
+        type=Path,
+        default=Path("/etc/antivirus360/panel.token"),
+        help="token HMAC separado para el panel ApisCP (sin privilegios root)",
+    )
+    daemon_run.add_argument(
+        "--tokens-dir",
+        type=Path,
+        default=DEFAULT_TOKENS_DIR,
+        help="directorio de tokens HMAC aislados por sitio (siteN.token)",
     )
     daemon_run.add_argument(
         "--notify-file",
@@ -322,6 +347,12 @@ def build_parser() -> argparse.ArgumentParser:
     rules_update.add_argument(
         "--dest", type=Path, default=Path("/etc/antivirus360/rules"), help="directorio destino"
     )
+    rules_update.add_argument(
+        "--clamav-db-dir",
+        type=Path,
+        default=Path("/var/lib/clamav"),
+        help="directorio de firmas ClamAV donde sincronizar el feed",
+    )
 
     hostaudit = sub.add_parser(
         "hostaudit",
@@ -334,6 +365,22 @@ def build_parser() -> argparse.ArgumentParser:
         "--mail-threshold", type=int, default=50, help="mensajes en cola por sitio antes de alertar"
     )
     hostaudit.add_argument("--json", action="store_true")
+
+    tokens = sub.add_parser(
+        "tokens", help="gestiona tokens HMAC separados por sitio (siteN)"
+    )
+    tokens_sub = tokens.add_subparsers(dest="tokens_command")
+    tokens_list = tokens_sub.add_parser("list", help="lista los tokens de sitio activos")
+    tokens_list.add_argument("--tokens-dir", type=Path, default=DEFAULT_TOKENS_DIR)
+    tokens_list.add_argument("--json", action="store_true")
+    tokens_issue = tokens_sub.add_parser("issue", help="genera o rota un token exclusivo para un sitio")
+    tokens_issue.add_argument("--site", required=True, help="identificador del sitio (ej. site1)")
+    tokens_issue.add_argument("--tokens-dir", type=Path, default=DEFAULT_TOKENS_DIR)
+    tokens_issue.add_argument("--json", action="store_true")
+    tokens_revoke = tokens_sub.add_parser("revoke", help="revoca el token exclusivo de un sitio")
+    tokens_revoke.add_argument("--site", required=True, help="identificador del sitio (ej. site1)")
+    tokens_revoke.add_argument("--tokens-dir", type=Path, default=DEFAULT_TOKENS_DIR)
+    tokens_revoke.add_argument("--json", action="store_true")
 
     simulate = sub.add_parser(
         "simulate", help="simula un sitio infectado y valida el comportamiento de Antivirus360"
@@ -436,6 +483,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_db(args)
     if args.command == "hostaudit":
         return _run_hostaudit(args)
+    if args.command == "tokens":
+        return _run_tokens(args)
     if args.command == "rules-update":
         return _run_rules_update(args)
     if args.command == "watch":
@@ -645,7 +694,14 @@ def _add_engine_options(parser: argparse.ArgumentParser) -> None:
 
 def _run_clean(args: argparse.Namespace) -> int:
     config = _config_from_args(args, require_paths=True)
-    vault = Vault(args.vault)
+    safe_root = config.virtual_root if getattr(args, "virtual_root", None) else None
+    if safe_root is None and len(args.paths) == 1:
+        single = Path(args.paths[0]).resolve(strict=False)
+        if SitePathResolver(config.virtual_root).resolve(single).site:
+            safe_root = config.virtual_root
+        else:
+            safe_root = single.parent
+    vault = Vault(args.vault, safe_root=safe_root)
     resolver = SitePathResolver(config.virtual_root)
     planned: list[dict[str, object]] = []
     applied: list[dict[str, object]] = []
@@ -743,7 +799,14 @@ def _run_restore(args: argparse.Namespace) -> int:
             else:
                 print(f"Restaurado {label} desde el incidente {args.incident}")
             return 0
-        target = vault.restore(args.incident, expected_path=args.path)
+        raw_target = str(entry.metadata.get("path", ""))
+        safe_root: Path | None = None
+        if raw_target.startswith("/home/virtual/"):
+            safe_root = Path("/home/virtual")
+        elif args.path:
+            safe_root = Path(args.path).resolve(strict=False).parent
+        scoped_vault = Vault(args.vault, safe_root=safe_root)
+        target = scoped_vault.restore(args.incident, expected_path=args.path)
     except (VaultError, OSError, RuntimeError) as exc:
         print(f"a360: {exc}", file=sys.stderr)
         return 2
@@ -1026,6 +1089,8 @@ def _run_daemon(args: argparse.Namespace) -> int:
         print("a360: el demonio Unix Socket solo está soportado en Linux", file=sys.stderr)
         return 2
     config = _config_from_args(args, require_paths=True)
+    if getattr(args, "php_workers", None) is None and config.php_workers < 2:
+        config.php_workers = 2
     try:
         socket_mode = int(args.socket_mode, 8)
     except ValueError:
@@ -1043,9 +1108,12 @@ def _run_daemon(args: argparse.Namespace) -> int:
         retention_days=args.retention_days,
         vault_retention_days=args.vault_retention_days,
         secret_file=args.secret_file,
+        panel_token_file=args.panel_token_file,
+        tokens_dir=args.tokens_dir,
         notify_file=args.notify_file,
         waf_logs=tuple(args.waf_log) if args.waf_log else DaemonConfig.waf_logs,
         waf_auto_ban=args.waf_auto_ban,
+        waf_poll_interval=args.waf_poll_interval,
         rules_feed_manifest=args.rules_feed_manifest,
         rules_feed_archive=args.rules_feed_archive,
         rules_feed_clamav=args.rules_feed_clamav,
@@ -1194,7 +1262,7 @@ def _run_webshield(args: argparse.Namespace) -> int:
 
 
 def _run_rules_update(args: argparse.Namespace) -> int:
-    from .feed import FeedError, update_from_urls
+    from .feed import FeedError, sync_clamav_signatures, update_from_urls
 
     try:
         result = update_from_urls(
@@ -1207,6 +1275,9 @@ def _run_rules_update(args: argparse.Namespace) -> int:
     except FeedError as exc:
         print(f"a360: {exc}", file=sys.stderr)
         return 2
+    clamav_dir = args.dest / "clamav"
+    if clamav_dir.is_dir() and args.clamav_db_dir is not None:
+        result["clamav_sync"] = sync_clamav_signatures(clamav_dir, args.clamav_db_dir)
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return 0
 
@@ -1231,6 +1302,49 @@ def _run_hostaudit(args: argparse.Namespace) -> int:
     for site, count in (payload["inventory"].get("mail_queue") or {}).items():
         print(f"  correo en cola {site}: {count}")
     return 1 if payload["issues"] else 0
+
+
+def _run_tokens(args: argparse.Namespace) -> int:
+    action = getattr(args, "tokens_command", None)
+    tokens_dir = args.tokens_dir
+    if action == "list":
+        entries = list_site_tokens(tokens_dir)
+        if args.json:
+            print(json.dumps(entries, indent=2, ensure_ascii=False))
+            return 0
+        if not entries:
+            print("No hay tokens por sitio emitidos.")
+            return 0
+        for item in entries:
+            print(f"{item['site']}  huella={item['fingerprint']}  archivo={item['path']}")
+        return 0
+    if action == "issue":
+        try:
+            token, path = issue_site_token(args.site, tokens_dir)
+        except ValueError as exc:
+            print(f"a360: {exc}", file=sys.stderr)
+            return 2
+        payload = {"site": args.site, "path": str(path), "token": token}
+        if args.json:
+            print(json.dumps(payload, indent=2, ensure_ascii=False))
+        else:
+            print(f"Token emitido para {args.site} en {path}: {token}")
+        return 0
+    if action == "revoke":
+        try:
+            removed = revoke_site_token(args.site, tokens_dir)
+        except ValueError as exc:
+            print(f"a360: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps({"site": args.site, "revoked": removed}, indent=2, ensure_ascii=False))
+        elif removed:
+            print(f"Token revocado para {args.site}.")
+        else:
+            print(f"No existía token para {args.site}.")
+        return 0 if removed else 1
+    print("a360: usa 'tokens list', 'tokens issue --site siteN' o 'tokens revoke --site siteN'", file=sys.stderr)
+    return 2
 
 
 def _run_watch(args: argparse.Namespace) -> int:
@@ -1388,15 +1502,16 @@ def _run_cms_wordpress(args: argparse.Namespace) -> int:
     exit_code = 2 if report.error else (1 if report.issues else 0)
 
     if args.restore and not report.error:
-        site = SitePathResolver().resolve(args.path).site
+        resolved_site = SitePathResolver().resolve(args.path)
+        safe_root = Path("/home/virtual") if resolved_site.site else report.installation.root
         try:
             result = restore_wordpress(
                 report,
                 report.modified + report.missing,
                 cache_dir=args.cache_dir,
-                vault=Vault(args.vault),
+                vault=Vault(args.vault, safe_root=safe_root),
                 package_path=args.package,
-                site=site,
+                site=resolved_site.site,
                 dry_run=False,
             )
         except (WordpressError, OSError) as exc:

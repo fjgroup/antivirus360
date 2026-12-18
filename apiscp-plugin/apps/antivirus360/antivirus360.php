@@ -398,6 +398,75 @@ class Page extends Page_Container
         return $this->finish();
     }
 
+    private function wantsJson(): bool
+    {
+        return (($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') === 'XMLHttpRequest')
+            || str_contains((string) ($_SERVER['HTTP_ACCEPT'] ?? ''), 'application/json');
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     */
+    private function jsonResponse(array $payload, int $status = 200)
+    {
+        if (function_exists('response')) {
+            return \response()->json($payload, $status);
+        }
+        if (class_exists(\Response::class)) {
+            return \Response::json($payload, $status);
+        }
+        http_response_code($status);
+        header('Content-Type: application/json; charset=utf-8');
+        return json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    }
+
+    /**
+     * Inicia un escaneo asíncrono y devuelve JSON con el job_id para polling.
+     */
+    public function scanStart()
+    {
+        $result = \cmd('antivirus360_scan_start');
+        if (is_array($result) && !isset($result['error']) && !empty($result['job_id'])) {
+            \Session::set('a360_scan_job_id', (string) $result['job_id']);
+            if ($this->wantsJson()) {
+                return $this->jsonResponse(['ok' => true, 'job' => $result]);
+            }
+            info('Escaneo iniciado en segundo plano.');
+            return $this->finish();
+        }
+        $msg = is_array($result) && isset($result['error'])
+            ? (string) $result['error']
+            : 'no se pudo iniciar el escaneo';
+        if ($this->wantsJson()) {
+            return $this->jsonResponse(['ok' => false, 'error' => $msg], 400);
+        }
+        error('No se pudo iniciar el escaneo: %s', $msg);
+        return $this->finish();
+    }
+
+    /**
+     * Consulta el progreso de un escaneo asíncrono en curso.
+     */
+    public function scanStatus()
+    {
+        $jobId = trim((string) ($_GET['job_id'] ?? \Session::get('a360_scan_job_id') ?? ''));
+        if ($jobId === '') {
+            return $this->jsonResponse(['ok' => false, 'error' => 'falta job_id'], 400);
+        }
+        $result = \cmd('antivirus360_job_status', $jobId);
+        if (!is_array($result) || isset($result['error'])) {
+            \Session::forget('a360_scan_job_id');
+            $msg = is_array($result) && isset($result['error'])
+                ? (string) $result['error']
+                : 'trabajo no disponible';
+            return $this->jsonResponse(['ok' => false, 'error' => $msg], 404);
+        }
+        if (($result['status'] ?? '') !== 'running') {
+            \Session::forget('a360_scan_job_id');
+        }
+        return $this->jsonResponse(['ok' => true, 'job' => $result]);
+    }
+
     /**
      * Guarda un resultado en la sesión para mostrarlo tras el redirect.
      */

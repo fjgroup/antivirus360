@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
@@ -17,9 +18,24 @@ from .models import Severity
 
 MAX_FILE_SIZE = 1024 * 1024
 MAX_MAIL_FILES = 5000
+MAX_AUDIT_DIRS = 5000
+MAX_AUDIT_FILES = 25000
 
 _SITE_RE = re.compile(r"^site\d+$")
 _WEBSERVER_RE = re.compile(r"^webserver=(\S+)", re.MULTILINE)
+_PHP_INI_NAMES = frozenset({".user.ini", "php.ini", ".htaccess"})
+_PHP_PREPEND_INI_RE = re.compile(
+    r"^\s*(?:auto_prepend_file|auto_append_file)\s*=\s*([^\r\n;#]+)",
+    re.IGNORECASE,
+)
+_PHP_PREPEND_HT_RE = re.compile(
+    r"^\s*php_(?:admin_)?value\s+(?:auto_prepend_file|auto_append_file)\s+([^\r\n#]+)",
+    re.IGNORECASE,
+)
+_PHP_URL_INCLUDE_RE = re.compile(
+    r"^\s*(?:php_(?:admin_)?(?:flag|value)\s+)?allow_url_include(?:\s*=|\s+)\s*[\"']?(on|1|true|yes)\b[\"']?",
+    re.IGNORECASE,
+)
 _CRON_SUSPICIOUS = re.compile(
     r"(?i)(?:curl|wget)[^|;\n]*\|\s*(?:ba|z|d)?sh\b"
     r"|base64\s+(?:-d|--decode)"
@@ -259,6 +275,124 @@ def audit_mail_queue(
     return findings, counts
 
 
+def _clean_ini_value(raw: str) -> str:
+    value = raw.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
+        value = value[1:-1].strip()
+    return value
+
+
+def audit_php_ini_persistence(
+    site_roots: Iterable[tuple[str, Path]],
+) -> tuple[list[HostFinding], int]:
+    """Detecta persistencia vía auto_prepend/append_file o allow_url_include en sitios."""
+    findings: list[HostFinding] = []
+    inspected = 0
+    for site, root in site_roots:
+        webroot = root / "var" / "www"
+        if not webroot.is_dir() or webroot.is_symlink():
+            continue
+        dirs_seen = 0
+        for dirpath, dirnames, filenames in os.walk(webroot, followlinks=False):
+            dirs_seen += 1
+            if dirs_seen > MAX_AUDIT_DIRS:
+                dirnames[:] = []
+                continue
+            for name in filenames:
+                if name not in _PHP_INI_NAMES:
+                    continue
+                path = Path(dirpath) / name
+                if path.is_symlink() or not path.is_file():
+                    continue
+                inspected += 1
+                is_htaccess = name == ".htaccess"
+                text = _read_text(path)
+                for number, line in enumerate(text.splitlines(), 1):
+                    stripped = line.strip()
+                    if not stripped or stripped.startswith(("#", ";")):
+                        continue
+                    match = (
+                        _PHP_PREPEND_HT_RE.match(stripped)
+                        if is_htaccess
+                        else _PHP_PREPEND_INI_RE.match(stripped)
+                    )
+                    if match:
+                        target = _clean_ini_value(match.group(1))
+                        if target and target.lower() not in {"none", "off", "false", "0"}:
+                            findings.append(
+                                HostFinding(
+                                    section="php_ini",
+                                    rule_id="A360-HOST-PHP-PREPEND",
+                                    severity=Severity.CRITICAL,
+                                    detail=f"{path}:{number}: {stripped[:180]}",
+                                    path=str(path),
+                                    site=site,
+                                )
+                            )
+                            continue
+                    if _PHP_URL_INCLUDE_RE.match(stripped):
+                        findings.append(
+                            HostFinding(
+                                section="php_ini",
+                                rule_id="A360-HOST-PHP-URL-INCLUDE",
+                                severity=Severity.HIGH,
+                                detail=f"{path}:{number}: {stripped[:180]}",
+                                path=str(path),
+                                site=site,
+                            )
+                        )
+    return findings, inspected
+
+
+def audit_suid_files(site_roots: Iterable[tuple[str, Path]]) -> list[HostFinding]:
+    """Detecta binarios regulares con bit SUID/SGID dentro de cuentas de sitios."""
+    findings: list[HostFinding] = []
+    subdirs = ("var/www", "home", "tmp", "var/tmp", "dev/shm")
+    for site, root in site_roots:
+        files_seen = 0
+        stack: list[Path] = []
+        for sub in subdirs:
+            candidate = root / sub
+            if candidate.is_dir() and not candidate.is_symlink():
+                stack.append(candidate)
+        while stack and files_seen < MAX_AUDIT_FILES:
+            current = stack.pop()
+            try:
+                with os.scandir(current) as entries:
+                    for entry in entries:
+                        if files_seen >= MAX_AUDIT_FILES:
+                            break
+                        try:
+                            if entry.is_symlink():
+                                continue
+                            if entry.is_dir(follow_symlinks=False):
+                                stack.append(Path(entry.path))
+                                continue
+                            if not entry.is_file(follow_symlinks=False):
+                                continue
+                            files_seen += 1
+                            st = entry.stat(follow_symlinks=False)
+                        except OSError:
+                            continue
+                        if stat.S_ISREG(st.st_mode) and (
+                            st.st_mode & (stat.S_ISUID | stat.S_ISGID)
+                        ):
+                            mode_oct = oct(stat.S_IMODE(st.st_mode))
+                            findings.append(
+                                HostFinding(
+                                    section="suid",
+                                    rule_id="A360-HOST-SUID-FILE",
+                                    severity=Severity.CRITICAL,
+                                    detail=f"archivo con bit especial ({mode_oct}) en {site}: {entry.path}",
+                                    path=entry.path,
+                                    site=site,
+                                )
+                            )
+            except OSError:
+                continue
+    return findings
+
+
 def _site_domain(site_dir: Path) -> str:
     text = _read_text(site_dir / "info" / "current" / "apache")
     match = _WEBSERVER_RE.search(text)
@@ -304,7 +438,7 @@ def run_host_audit(
     cron_dirs: Iterable[str | Path] | None = None,
     mail_threshold: int = 50,
 ) -> HostAuditReport:
-    """Ejecuta las cuatro auditorías de solo lectura y agrega el resultado."""
+    """Ejecuta las auditorías de post-explotación de solo lectura y agrega el resultado."""
     base = Path(virtual_root)
     report = HostAuditReport()
     roots = _site_roots(base)
@@ -320,6 +454,14 @@ def run_host_audit(
     report.inventory["authorized_keys"] = keys
 
     report.findings.extend(audit_processes(Path(proc_root), _site_uids(base)))
+
+    php_ini_findings, ini_count = audit_php_ini_persistence(roots)
+    report.findings.extend(php_ini_findings)
+    report.inventory["php_ini_files"] = ini_count
+
+    suid_findings = audit_suid_files(roots)
+    report.findings.extend(suid_findings)
+    report.inventory["suid_files"] = len(suid_findings)
 
     domains = {site: _site_domain(base / site) for site, _root in roots}
     mail_findings, mail_counts = audit_mail_queue(

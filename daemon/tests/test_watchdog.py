@@ -189,3 +189,49 @@ def test_default_predicate_covers_php_variants_and_images() -> None:
     for name in ("shell.php5", "shell.php7", "shell.php8", "payload.phar", "logo.jpg", "x.svg"):
         assert default_predicate(Path(name)), name
     assert not default_predicate(Path("readme.txt"))
+
+
+def test_monitor_resets_overflow_and_invokes_recovery_callback(tmp_path: Path) -> None:
+    class OverflowSource:
+        def __init__(self) -> None:
+            self.overflow = False
+            self.calls = 0
+
+        def read(self, timeout: float) -> list[str]:
+            self.calls += 1
+            if self.calls in (1, 3):
+                self.overflow = True
+            return []
+
+        def consume_overflow(self) -> bool:
+            seen = self.overflow
+            self.overflow = False
+            return seen
+
+        def close(self) -> None:
+            pass
+
+    class StepClock:
+        def __init__(self) -> None:
+            self.value = 0.0
+
+        def __call__(self) -> float:
+            self.value += 0.1
+            return self.value
+
+    recoveries = 0
+
+    def on_overflow() -> None:
+        nonlocal recoveries
+        recoveries += 1
+
+    root = tmp_path / "web"
+    root.mkdir()
+    source = OverflowSource()
+    monitor = Monitor([root], lambda p: None, clock=StepClock(), on_overflow=on_overflow)
+    monitor.run(source, duration=0.5)
+
+    assert monitor.stats["overflow"] == 2
+    assert recoveries == 2
+    assert source.overflow is False
+

@@ -97,6 +97,27 @@ _RULES: tuple[tuple[str, re.Pattern[str], Severity, bool], ...] = (
     ),
     ("A360-DB-EVAL-BASE64", re.compile(r"eval\s*\(\s*base64_decode", re.IGNORECASE), Severity.CRITICAL, False),
     (
+        "A360-DB-EVAL-DECODE",
+        re.compile(r"\beval\s*\(\s*(?:gzinflate|gzuncompress|str_rot13|hex2bin)\s*\(", re.IGNORECASE),
+        Severity.CRITICAL,
+        False,
+    ),
+    (
+        "A360-DB-DOCUMENT-WRITE-SCRIPT",
+        re.compile(r"document\.write\s*\(\s*['\"]<\s*script\b", re.IGNORECASE),
+        Severity.HIGH,
+        False,
+    ),
+    (
+        "A360-DB-META-REFRESH-PHISH",
+        re.compile(
+            r"<meta\b[^>]+http-equiv\s*=\s*['\"]?refresh['\"]?[^>]+url\s*=\s*https?://",
+            re.IGNORECASE,
+        ),
+        Severity.HIGH,
+        False,
+    ),
+    (
         "A360-DB-PHP-INPUT",
         re.compile(r"\$_(?:POST|GET|REQUEST|COOKIE)\s*\[", re.IGNORECASE),
         Severity.HIGH,

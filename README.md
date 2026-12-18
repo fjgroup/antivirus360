@@ -29,13 +29,16 @@ No reemplaza a ClamAV: es una **capa adicional** para el código web que ClamAV 
 - Escaneo y limpieza de **bases de datos de CMS** (MariaDB/MySQL) respetando datos serializados de PHP.
 - **Vault** con snapshot, `diff`, restauración y rollback de archivos **y de filas de base de datos**; el original nunca se pierde.
 - **Vigilancia en tiempo real** con `fanotify` y caché SQLite WAL.
-- **Daemon** con socket Unix, autorización por sitio (`SO_PEERCRED`) y **firma HMAC-SHA256** compartida con el panel y el CLI.
+- **Daemon** con socket Unix, autorización por sitio (`SO_PEERCRED`), **separación criptográfica `root` vs `panel` vs tokens por sitio (`kid`)**, trabajos asíncronos con progreso y recuperación automática tras `FAN_Q_OVERFLOW`.
+- **Telemetría WAF y reglas por dominio**: ingesta de logs de ModSecurity/Snuffleupagus, baneo automático opt-in en Fail2ban y excepciones `SecRuleRemoveById` gestionables desde el panel.
+- **Auditoría de host** (`a360 hostaudit`): revisa cron de sitios, claves SSH (`authorized_keys`), persistencia en `.user.ini`/`php.ini`/`.htaccess` (`auto_prepend_file`, `allow_url_include`), binarios SUID/SGID en sitios, procesos por tenant y cola de correo saliente.
+- **Feed firmado de reglas** (`a360 rules-update`): descarga e instala ZIPs verificados con GPG (YARA + firmas ClamAV `a360-*` con recarga de `clamd`).
 - **Avisos por correo**: al aparecer una detección nueva se envía un email al administrador mediante el MTA local (se configura en la instalación o desde el panel; incluye correo de prueba).
-- **Panel ApisCP**: el administrador ve y analiza todos los sitios; cada cliente analiza, limpia y restaura el suyo.
+- **Panel ApisCP**: el administrador ve y analiza todos los sitios, gestiona excepciones WAF y lanza auditorías; cada cliente escanea con progreso en vivo, limpia, fortifica (`webapp:fortify`), restaura desde el Vault y gestiona su lista blanca.
 - **Automatización**: escaneo A360 semanal, análisis A360+ClamAV mensual y comprobación de salud cada minuto.
-- **WebShield Nivel B opcional**: proxy inverso con desafío JavaScript Proof-of-Work y cookie firmada; solo se activa si el administrador lo indica (`a360 webshield` / variables de instalación).
+- **WebShield Nivel B opcional**: proxy inverso con desafío JavaScript Proof-of-Work, cabeceras de seguridad (CSP, `nosniff`, `DENY`), endpoint `/__a360/health`, límite de tasa, listas IP/CIDR de reputación con recarga automática y cookie firmada; solo se activa si el administrador lo indica (`a360 webshield` / variables de instalación).
 - Bajo consumo: el daemon usa ~29–38 MB RSS (frente a ~1.1 GB de `clamd`).
-- Incluye reglas ampliadas de YARA, Virtual Patching (ModSecurity), Snuffleupagus y jaula Fail2ban (WebShield Nivel A) en el repositorio. Las reglas agresivas de Snuffleupagus son opt-in y comentadas: **nunca se activan solas ni se desactiva nada por defecto**.
+- Incluye reglas ampliadas de YARA, Virtual Patching (ModSecurity `900001`–`900013`), Snuffleupagus y jaula Fail2ban (WebShield Nivel A) en el repositorio. Las reglas agresivas de Snuffleupagus son opt-in y comentadas: **nunca se activan solas ni se desactiva nada por defecto**.
 
 ---
 
@@ -62,7 +65,7 @@ Durante la instalación se solicita el **correo del administrador** para los avi
 Es idempotente (instala o actualiza):
 
 1. Copia el proyecto a `/opt/antivirus360` y crea su entorno virtual con `yara-python` y `PyMySQL`.
-2. Genera el secreto compartido `/etc/antivirus360/panel.secret` (solo `root`, 0600) que firma las peticiones entre panel, CLI y daemon, y guarda el correo del administrador en `/etc/antivirus360/notify.json`.
+2. Genera secretos HMAC separados (`/etc/antivirus360/panel.secret` solo `root`, `/etc/antivirus360/panel.token` exclusivo para el panel ApisCP y `/etc/antivirus360/tokens/` para tokens por sitio) y guarda el correo del administrador en `/etc/antivirus360/notify.json`.
 3. Instala y arranca el servicio `antivirus360d` (socket en `/.socket/antivirus360/daemon.sock`) con la unidad `systemd` endurecida.
 4. Instala los comandos `a360`, `a360-compare`, `a360-healthcheck` y `a360-healthguard` en `/usr/local/bin`.
 5. Instala el chequeo de Monit (`/etc/monit.d/antivirus360.conf`).
@@ -111,6 +114,9 @@ a360 clean /ruta/archivo.php --apply    # limpia y guarda en el Vault
 a360 vault                  # copias guardadas (archivos y filas de BD)
 a360 restore <id>           # restaura un archivo o una fila de BD desde el Vault
 a360 prune                  # purga comparaciones antiguas y caché huérfana
+a360 hostaudit              # audita cron, claves SSH, PHP ini, SUID, procesos y correo
+a360 tokens list            # lista tokens HMAC aislados por sitio
+a360 rules-update --manifest <URL> --archive <URL>  # instala feed GPG (YARA/ClamAV)
 a360 webshield --listen 127.0.0.1:8081 --backend 127.0.0.1:8080 \
   --secret-file /etc/antivirus360/shield.secret   # WebShield Nivel B (opt-in)
 ```
@@ -163,7 +169,7 @@ El panel muestra la tarjeta **Desinstalar Antivirus360** solo como aviso: por se
 | `A360_ROOT` | Código y entorno virtual | `/opt/antivirus360` |
 | `A360_STATE_DIR` | Estado: incidentes, Vault, lista blanca, caché | `/var/lib/antivirus360` |
 | `A360_SOCKET_DIR` | Socket Unix del daemon | `/.socket/antivirus360` |
-| `A360_CONFIG_DIR` | Secretos y configuración (`panel.secret`, `notify.json`, `shield.secret`) | `/etc/antivirus360` |
+| `A360_CONFIG_DIR` | Secretos y configuración (`panel.secret`, `panel.token`, `tokens/`, `notify.json`, `shield.secret`) | `/etc/antivirus360` |
 | `A360_ADMIN_EMAIL` / `--admin-email` | Correo del administrador para avisos | se pregunta en instalación |
 | `A360_WEBSHIELD_LISTEN` / `A360_WEBSHIELD_BACKEND` | Activan WebShield Nivel B (opt-in) | desactivado |
 | `APNSCP_ROOT` | Instalación de ApisCP | `/usr/local/apnscp` |
@@ -172,9 +178,9 @@ El panel muestra la tarjeta **Desinstalar Antivirus360** solo como aviso: por se
 
 ## Estado del proyecto
 
-**Versión 1, en desarrollo activo** (paquete Python `0.1.0`). Es funcional y está validada de punta a punta en un laboratorio con ApisCP 8 (Rocky Linux 9.8, PHP 8.4, Python 3.9) y MariaDB 11.4: instalación, panel, escaneo, limpieza quirúrgica, Vault/rollback, comparador con ClamAV, timers, desinstalación y reinstalación. La auditoría de código de diciembre de 2026 (lotes A–D) está cerrada. Calidad: **220 pruebas automatizadas** (las pocas omitidas fuera de Linux comprueban permisos y symlinks POSIX); el daemon consume ~29–38 MB RSS en la VM.
+**Versión 1, en desarrollo activo** (paquete Python `0.1.0`). Es funcional y está validada de punta a punta en un laboratorio con ApisCP 8 (Rocky Linux 9.8, PHP 8.4, Python 3.9) y MariaDB 11.4: instalación, panel, escaneo, limpieza quirúrgica, Vault/rollback, comparador con ClamAV, telemetría WAF, auditoría de host, feed GPG, timers, desinstalación y reinstalación.
 
-**Qué está implementado:** motor de escaneo (YARA ampliado con webshells PHP, skimmers JS, mineros y `.htaccess`, heurísticas, AST PHP), Vault con rollback de archivos y de filas de BD, checksums de CMS, limpieza de bases de datos, daemon con socket Unix, watchdog `fanotify` y firmas HMAC, avisos por correo al administrador, WAF/Virtual Patching y reglas de Snuffleupagus/Fail2ban listas en el repositorio, WebShield Nivel A (Fail2ban) y Nivel B (proxy con desafío JS opt-in), panel de administrador y clientes, timers automáticos y licencia MIT.
+**Qué está implementado:** motor de escaneo (YARA ampliado con respaldo multi-directorio, heurísticas, AST PHP con reciclado de workers), Vault con rollback de archivos y de filas de BD, checksums de CMS y plugins/temas WordPress, limpieza de bases de datos, daemon con socket Unix y trabajos asíncronos con progreso, watchdog `fanotify` con recuperación ante `FAN_Q_OVERFLOW`, firmas HMAC, avisos por correo al administrador, telemetría WAF y reglas ModSecurity gestionables por dominio, auditoría de host, feed firmado GPG (YARA + ClamAV), WebShield Nivel A (Fail2ban) y Nivel B (proxy streaming con desafío JS y reputación IP/CIDR opt-in), panel de administrador y clientes, timers automáticos y licencia MIT.
 
 **Qué falta por implementar o mejorar:**
 

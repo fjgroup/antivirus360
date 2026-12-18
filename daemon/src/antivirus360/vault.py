@@ -7,6 +7,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import stat as stat_module
 import tempfile
 import time
@@ -19,6 +20,8 @@ from . import __version__
 from .paths import resolve_within
 
 DEFAULT_VAULT = Path("/var/lib/antivirus360/vault")
+_INCIDENT_ID_RE = re.compile(r"^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$")
+_SAFE_SITE_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 
 
 class VaultError(RuntimeError):
@@ -61,6 +64,8 @@ class Vault:
     ) -> VaultEntry:
         incident_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + uuid.uuid4().hex[:8]
         site_name = site or "unscoped"
+        if not _SAFE_SITE_RE.match(site_name) or site_name in {".", ".."}:
+            raise VaultError(f"nombre de sitio inválido para el Vault: {site_name!r}")
         site_dir = self.root / site_name
         directory = site_dir / incident_id
         _ensure_dir(self.root)
@@ -113,6 +118,8 @@ class Vault:
         """Snapshot of non-file data (e.g. a database row) for audit and rollback."""
         incident_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + uuid.uuid4().hex[:8]
         site_name = site or "unscoped"
+        if not _SAFE_SITE_RE.match(site_name) or site_name in {".", ".."}:
+            raise VaultError(f"nombre de sitio inválido para el Vault: {site_name!r}")
         site_dir = self.root / site_name
         directory = site_dir / incident_id
         _ensure_dir(self.root)
@@ -167,26 +174,68 @@ class Vault:
 
     # -- read / restore ----------------------------------------------------
     def load(self, incident_id: str) -> VaultEntry:
-        matches = list(self.root.glob(f"*/{incident_id}"))
-        if not matches:
+        if not isinstance(incident_id, str) or not _INCIDENT_ID_RE.match(incident_id):
+            raise VaultError(f"identificador de incidente inválido: {incident_id!r}")
+        if not self.root.is_dir():
             raise VaultError(f"incidente no encontrado: {incident_id}")
-        directory = matches[0]
+        directory: Path | None = None
+        for site_dir in sorted(self.root.iterdir()):
+            if not site_dir.is_dir() or site_dir.is_symlink():
+                continue
+            candidate = site_dir / incident_id
+            if candidate.is_dir() and not candidate.is_symlink() and (candidate / "metadata.json").is_file():
+                directory = candidate
+                break
+        if directory is None:
+            raise VaultError(f"incidente no encontrado: {incident_id}")
         metadata = json.loads((directory / "metadata.json").read_text(encoding="utf-8"))
         return VaultEntry(incident_id, str(metadata.get("site", "")), directory, metadata)
 
-    def list(self, site: str | None = None) -> list[VaultEntry]:
+    def list(self, site: str | None = None, *, limit: int | None = None) -> list[VaultEntry]:
         if not self.root.is_dir():
             return []
-        pattern = f"{site}/*" if site else "*/*"
-        entries: list[VaultEntry] = []
-        for directory in sorted(self.root.glob(pattern)):
-            metadata_file = directory / "metadata.json"
-            if not metadata_file.is_file():
+        if site is not None:
+            if not isinstance(site, str) or not _SAFE_SITE_RE.match(site) or site in {".", ".."}:
+                return []
+            site_dirs = [self.root / site] if (self.root / site).is_dir() else []
+        else:
+            site_dirs = sorted(
+                path for path in self.root.iterdir() if path.is_dir() and not path.is_symlink()
+            )
+        candidates: list[Path] = []
+        for site_dir in site_dirs:
+            if site_dir.is_symlink():
                 continue
-            metadata = json.loads(metadata_file.read_text(encoding="utf-8"))
+            try:
+                children = sorted(site_dir.iterdir())
+            except OSError:
+                continue
+            for directory in children:
+                if not directory.is_dir() or directory.is_symlink():
+                    continue
+                if not _INCIDENT_ID_RE.match(directory.name):
+                    continue
+                candidates.append(directory)
+        if limit is not None:
+            if limit <= 0:
+                return []
+            candidates.sort(key=lambda item: item.name, reverse=True)
+        entries: list[VaultEntry] = []
+        for directory in candidates:
+            metadata_file = directory / "metadata.json"
+            if not metadata_file.is_file() or metadata_file.is_symlink():
+                continue
+            try:
+                metadata = json.loads(metadata_file.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(metadata, dict):
+                continue
             entries.append(
                 VaultEntry(directory.name, str(metadata.get("site", "")), directory, metadata)
             )
+            if limit is not None and len(entries) >= limit:
+                break
         return entries
 
     def read_original(self, incident_id: str) -> bytes:
@@ -268,19 +317,39 @@ class Vault:
             return 0
         cutoff = time.time() - days * 86400
         removed = 0
-        for entry in self.list():
+        for site_dir in sorted(self.root.iterdir()):
+            if not site_dir.is_dir() or site_dir.is_symlink():
+                continue
             try:
-                if require_resolved and not (
-                    entry.metadata.get("restored_at")
-                    or entry.metadata.get("applied_at")
-                    or entry.metadata.get("quarantined")
-                ):
-                    continue
-                if entry.directory.stat().st_mtime < cutoff:
-                    _rmtree(entry.directory)
-                    removed += 1
+                children = list(site_dir.iterdir())
             except OSError:
                 continue
+            for directory in children:
+                if not directory.is_dir() or directory.is_symlink():
+                    continue
+                if not _INCIDENT_ID_RE.match(directory.name):
+                    continue
+                try:
+                    if directory.stat().st_mtime >= cutoff:
+                        continue
+                    if require_resolved:
+                        metadata_file = directory / "metadata.json"
+                        if not metadata_file.is_file() or metadata_file.is_symlink():
+                            continue
+                        try:
+                            metadata = json.loads(metadata_file.read_text(encoding="utf-8"))
+                        except (OSError, json.JSONDecodeError):
+                            continue
+                        if not isinstance(metadata, dict) or not (
+                            metadata.get("restored_at")
+                            or metadata.get("applied_at")
+                            or metadata.get("quarantined")
+                        ):
+                            continue
+                    _rmtree(directory)
+                    removed += 1
+                except OSError:
+                    continue
         return removed
 
 

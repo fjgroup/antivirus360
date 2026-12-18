@@ -12,14 +12,21 @@ UNIT=/etc/systemd/system/antivirus360d.service
 
 install -d -m 0755 "$ROOT" "$ROOT/daemon" "$SOCKET_DIR" "$STATE_DIR"
 
-# Secreto compartido panel <-> daemon (firma HMAC de las peticiones).
+# Secretos HMAC separados: panel.secret (solo root/CLI) y panel.token (solo panel ApisCP),
+# además del directorio para tokens aislados por sitio.
 SECRET_DIR=${A360_CONFIG_DIR:-/etc/antivirus360}
 SECRET_FILE="$SECRET_DIR/panel.secret"
+PANEL_TOKEN_FILE="$SECRET_DIR/panel.token"
+TOKENS_DIR="$SECRET_DIR/tokens"
 NOTIFY_FILE="$SECRET_DIR/notify.json"
-install -d -m 0700 "$SECRET_DIR"
+install -d -m 0700 "$SECRET_DIR" "$TOKENS_DIR"
 if [ ! -s "$SECRET_FILE" ]; then
   python3 -c 'import secrets; print(secrets.token_hex(32))' > "$SECRET_FILE"
   chmod 0600 "$SECRET_FILE"
+fi
+if [ ! -s "$PANEL_TOKEN_FILE" ]; then
+  python3 -c 'import secrets; print(secrets.token_hex(32))' > "$PANEL_TOKEN_FILE"
+  chmod 0600 "$PANEL_TOKEN_FILE"
 fi
 # Correo del administrador para avisos (si se indicó en install.sh o por entorno).
 if [ -n "${A360_ADMIN_EMAIL:-}" ]; then
@@ -86,6 +93,7 @@ fi
 sed -e "s|^\[Service\]$|[Service]\nEnvironment=PYTHONPATH=$ROOT/daemon/src|" \
     -e "s|/opt/antivirus360/venv/bin/python|$VENV/bin/python|g" \
     -e "s|/opt/antivirus360|$ROOT|g" \
+    -e "s|/etc/antivirus360|$SECRET_DIR|g" \
     "$SRC/deploy/systemd/antivirus360d.service" > "$UNIT"
 for EXTRA in antivirus360-scan.service antivirus360-scan.timer \
              antivirus360-compare.service antivirus360-compare.timer \
@@ -112,6 +120,22 @@ done
 # A360_WEBSHIELD_BACKEND; nunca se activa por defecto ni toca Apache.
 WEBSHIELD_UNIT=/etc/systemd/system/antivirus360-webshield.service
 if [ -n "${A360_WEBSHIELD_LISTEN:-}" ] && [ -n "${A360_WEBSHIELD_BACKEND:-}" ]; then
+  SHIELD_USER=antivirus360-shield
+  if ! id -u "$SHIELD_USER" >/dev/null 2>&1; then
+    useradd --system --no-create-home --home-dir /nonexistent --shell /sbin/nologin "$SHIELD_USER"
+  fi
+  chgrp "$SHIELD_USER" "$SECRET_DIR"
+  chmod 0710 "$SECRET_DIR"
+  chown "root:$SHIELD_USER" "$SHIELD_SECRET"
+  chmod 0640 "$SHIELD_SECRET"
+
+  SHIELD_TTL=${A360_WEBSHIELD_COOKIE_TTL:-86400}
+  if ! printf '%s' "$A360_WEBSHIELD_LISTEN" | grep -Eq '^[A-Za-z0-9.\[\]:-]+$' \
+     || ! printf '%s' "$A360_WEBSHIELD_BACKEND" | grep -Eq '^[A-Za-z0-9.\[\]:-]+$' \
+     || ! printf '%s' "$SHIELD_TTL" | grep -Eq '^[0-9]+$'; then
+    echo "a360: error: parámetros de WebShield inválidos" >&2
+    exit 1
+  fi
   SHIELD_EXTRA=""
   [ "${A360_WEBSHIELD_SECURE:-0}" = "1" ] && SHIELD_EXTRA="--cookie-secure"
   [ "${A360_WEBSHIELD_TRUST_PROXY:-0}" = "1" ] && SHIELD_EXTRA="$SHIELD_EXTRA --trust-proxy"
@@ -125,7 +149,8 @@ if [ -n "${A360_WEBSHIELD_LISTEN:-}" ] && [ -n "${A360_WEBSHIELD_BACKEND:-}" ]; 
       -e "s|/opt/antivirus360|$ROOT|g" \
       -e "s|--listen 127.0.0.1:8081|--listen $A360_WEBSHIELD_LISTEN|g" \
       -e "s|--backend 127.0.0.1:8080|--backend $A360_WEBSHIELD_BACKEND|g" \
-      -e "s|--cookie-ttl 86400|--cookie-ttl ${A360_WEBSHIELD_COOKIE_TTL:-86400} $SHIELD_EXTRA|g" \
+      -e "s|--cookie-ttl 86400|--cookie-ttl $SHIELD_TTL $SHIELD_EXTRA|g" \
+      -e "s|/etc/antivirus360|$SECRET_DIR|g" \
       "$SRC/deploy/systemd/antivirus360-webshield.service" > "$WEBSHIELD_UNIT"
   systemctl daemon-reload
   systemctl enable --now antivirus360-webshield >/dev/null

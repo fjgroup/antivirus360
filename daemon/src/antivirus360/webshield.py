@@ -28,6 +28,12 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 COOKIE_NAME = "a360_shield"
 VERIFY_PATH = "/__a360/verify"
+HEALTH_PATH = "/__a360/health"
+_SECURITY_HEADERS: tuple[tuple[str, str], ...] = (
+    ("X-Content-Type-Options", "nosniff"),
+    ("X-Frame-Options", "DENY"),
+    ("Referrer-Policy", "no-referrer"),
+)
 DEFAULT_PROTECTED_PATHS = (
     "wp-login.php",
     "xmlrpc.php",
@@ -381,27 +387,43 @@ def _html_escape(value: str) -> str:
     )
 
 
+@dataclass(frozen=True)
+class _ReputationIndex:
+    count: int
+    v4_hosts: frozenset[int]
+    v6_hosts: frozenset[int]
+    v4_cidrs: tuple[tuple[int, int, frozenset[int]], ...]
+    v6_cidrs: tuple[tuple[int, int, frozenset[int]], ...]
+
+
+_EMPTY_INDEX = _ReputationIndex(0, frozenset(), frozenset(), (), ())
+
+
 class ReputationList:
-    """Listas IP/CIDR recargadas cuando cambian sus archivos."""
+    """Listas IP/CIDR indexadas por prefijo y recargadas cuando cambian sus archivos."""
 
     def __init__(self, paths: tuple[str, ...] | list[str] = ()) -> None:
         self.paths = [Path(path) for path in paths]
-        self._networks: list[ipaddress._BaseNetwork] = []
-        self._stamp: tuple[tuple[str, float, int], ...] = ()
+        self._index: _ReputationIndex = _EMPTY_INDEX
+        self._stamp: tuple[tuple[str, int, int], ...] = ()
         self._lock = threading.Lock()
 
-    def _files_stamp(self) -> tuple[tuple[str, float, int], ...]:
-        stamp: list[tuple[str, float, int]] = []
+    def _files_stamp(self) -> tuple[tuple[str, int, int], ...]:
+        stamp: list[tuple[str, int, int]] = []
         for path in self.paths:
             try:
                 info = path.stat()
-                stamp.append((str(path), info.st_mtime, info.st_size))
+                stamp.append((str(path), info.st_mtime_ns, info.st_size))
             except OSError:
-                stamp.append((str(path), 0.0, 0))
+                stamp.append((str(path), 0, 0))
         return tuple(stamp)
 
     def _reload(self) -> None:
-        networks: list[ipaddress._BaseNetwork] = []
+        v4_hosts: set[int] = set()
+        v6_hosts: set[int] = set()
+        v4_by_prefix: dict[int, set[int]] = {}
+        v6_by_prefix: dict[int, set[int]] = {}
+        count = 0
         for path in self.paths:
             try:
                 lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -412,29 +434,65 @@ class ReputationList:
                 if not entry:
                     continue
                 try:
-                    networks.append(ipaddress.ip_network(entry, strict=False))
+                    network = ipaddress.ip_network(entry, strict=False)
                 except ValueError:
                     continue
-        self._networks = networks
+                count += 1
+                addr_int = int(network.network_address)
+                prefix = network.prefixlen
+                if network.version == 4:
+                    if prefix == 32:
+                        v4_hosts.add(addr_int)
+                    else:
+                        shift = 32 - prefix
+                        v4_by_prefix.setdefault(prefix, set()).add(addr_int >> shift)
+                else:
+                    if prefix == 128:
+                        v6_hosts.add(addr_int)
+                    else:
+                        shift = 128 - prefix
+                        v6_by_prefix.setdefault(prefix, set()).add(addr_int >> shift)
+        self._index = _ReputationIndex(
+            count=count,
+            v4_hosts=frozenset(v4_hosts),
+            v6_hosts=frozenset(v6_hosts),
+            v4_cidrs=tuple(
+                (prefix, 32 - prefix, frozenset(nets))
+                for prefix, nets in sorted(v4_by_prefix.items(), reverse=True)
+            ),
+            v6_cidrs=tuple(
+                (prefix, 128 - prefix, frozenset(nets))
+                for prefix, nets in sorted(v6_by_prefix.items(), reverse=True)
+            ),
+        )
+
+    def _current_index(self) -> _ReputationIndex:
+        stamp = self._files_stamp()
+        if stamp != self._stamp:
+            with self._lock:
+                stamp = self._files_stamp()
+                if stamp != self._stamp:
+                    self._reload()
+                    self._stamp = stamp
+        return self._index
 
     def matches(self, ip: str) -> bool:
-        with self._lock:
-            stamp = self._files_stamp()
-            if stamp != self._stamp:
-                self._reload()
-                self._stamp = stamp
-            try:
-                address = ipaddress.ip_address(ip)
-            except ValueError:
-                return False
-            return any(address in network for network in self._networks)
+        try:
+            address = ipaddress.ip_address(ip)
+        except ValueError:
+            return False
+        index = self._current_index()
+        addr_int = int(address)
+        if address.version == 4:
+            if addr_int in index.v4_hosts:
+                return True
+            return any((addr_int >> shift) in nets for _p, shift, nets in index.v4_cidrs)
+        if addr_int in index.v6_hosts:
+            return True
+        return any((addr_int >> shift) in nets for _p, shift, nets in index.v6_cidrs)
 
     def __len__(self) -> int:
-        with self._lock:
-            if self._files_stamp() != self._stamp:
-                self._reload()
-                self._stamp = self._files_stamp()
-            return len(self._networks)
+        return self._current_index().count
 
 
 class BoundedThreadingHTTPServer(ThreadingHTTPServer):
@@ -551,15 +609,40 @@ class ShieldProxy:
                         continue
                 return False
 
+            @staticmethod
+            def _valid_ip(raw: str) -> str | None:
+                text = raw.strip()
+                if not text:
+                    return None
+                try:
+                    return str(ipaddress.ip_address(text))
+                except ValueError:
+                    return None
+
             def _client_ip(self) -> str:
                 config = shield.config
-                peer = str(self.client_address[0])
-                if config.trust_proxy and self._trusted_proxy(peer):
-                    forwarded = self.headers.get("CF-Connecting-IP") or self.headers.get("X-Forwarded-For", "")
-                    candidate = forwarded.split(",")[0].strip()
-                    if candidate:
-                        return candidate
-                return peer
+                peer = self._valid_ip(str(self.client_address[0])) or str(self.client_address[0])
+                if not (config.trust_proxy and self._trusted_proxy(peer)):
+                    return peer
+                cf_ip = self._valid_ip(self.headers.get("CF-Connecting-IP", ""))
+                if cf_ip:
+                    return cf_ip
+                xff = self.headers.get("X-Forwarded-For", "")
+                if xff:
+                    last_valid: str | None = None
+                    # Recorre de derecha a izquierda saltando proxies confiables
+                    # para ignorar cabeceras falsificadas al inicio de XFF.
+                    for part in reversed(xff.split(",")):
+                        candidate = self._valid_ip(part)
+                        if not candidate:
+                            continue
+                        last_valid = candidate
+                        if not self._trusted_proxy(candidate):
+                            return candidate
+                    if last_valid:
+                        return last_valid
+                real_ip = self._valid_ip(self.headers.get("X-Real-IP", ""))
+                return real_ip or peer
 
             def _cookies(self) -> dict[str, str]:
                 jar: dict[str, str] = {}
@@ -585,6 +668,8 @@ class ShieldProxy:
                             size = int(line.split(b";", 1)[0], 16)
                         except ValueError:
                             return b""
+                        if size < 0:
+                            return b""
                         if size == 0:
                             while True:  # descarta trailers
                                 trailer = self.rfile.readline(65536)
@@ -606,25 +691,66 @@ class ShieldProxy:
                     if size < 0:
                         return b""
                     if size > limit:
+                        if size - limit <= 65536:
+                            self.rfile.read(size)
                         return None
                     return self.rfile.read(size)
                 return b""
 
             def _respond(self, status: int, body: bytes, headers: list[tuple[str, str]] | None = None) -> None:
                 self.send_response(status)
+                sent_names = {name.lower() for name, _ in (headers or [])}
                 for name, value in headers or []:
                     self.send_header(name, value)
+                for name, value in _SECURITY_HEADERS:
+                    if name.lower() not in sent_names:
+                        self.send_header(name, value)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 if self.command != "HEAD":
                     self.wfile.write(body)
+                self.wfile.flush()
 
             def _handle(self) -> None:
                 config = shield.config
                 target = self.path
-                ip = self._client_ip()
                 parsed = urlsplit(target)
+                if parsed.path == HEALTH_PATH:
+                    payload = json.dumps({"ok": True, "service": "webshield"}).encode("utf-8")
+                    self._respond(
+                        200,
+                        payload,
+                        [
+                            ("Content-Type", "application/json; charset=utf-8"),
+                            ("Cache-Control", "no-store"),
+                        ],
+                    )
+                    return
+                ip = self._client_ip()
+                reputation = shield.reputation.matches(ip)
+                if reputation and config.reputation_block:
+                    self._respond(
+                        403,
+                        b"WebShield: IP bloqueada por reputacion.",
+                        [
+                            ("Content-Type", "text/plain; charset=utf-8"),
+                            ("Cache-Control", "no-store"),
+                        ],
+                    )
+                    return
+                allowed = shield.limiter.allow(ip)
                 if parsed.path == VERIFY_PATH:
+                    if not allowed:
+                        self._respond(
+                            429,
+                            b"WebShield: demasiadas verificaciones. Espera unos segundos.",
+                            [
+                                ("Content-Type", "text/plain; charset=utf-8"),
+                                ("Cache-Control", "no-store"),
+                                ("Retry-After", "5"),
+                            ],
+                        )
+                        return
                     self._verify(ip, parsed.query)
                     return
                 body = self._read_body()
@@ -642,18 +768,6 @@ class ShieldProxy:
                     return
                 cookies = self._cookies()
                 cookie_ok = cookie_is_valid(config.secret, cookies.get(COOKIE_NAME, ""), ip=ip)
-                reputation = shield.reputation.matches(ip)
-                if reputation and config.reputation_block:
-                    self._respond(
-                        403,
-                        b"WebShield: IP bloqueada por reputacion.",
-                        [
-                            ("Content-Type", "text/plain; charset=utf-8"),
-                            ("Cache-Control", "no-store"),
-                        ],
-                    )
-                    return
-                allowed = shield.limiter.allow(ip)
                 # La cookie PoW válida no exime del límite de tasa; una IP en
                 # lista de reputación siempre pasa por el desafío.
                 if cookie_ok and allowed and not reputation:
@@ -679,12 +793,23 @@ class ShieldProxy:
                     [
                         ("Content-Type", "text/html; charset=utf-8"),
                         ("Cache-Control", "no-store"),
+                        (
+                            "Content-Security-Policy",
+                            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'self'",
+                        ),
                         ("X-A360-Shield", "challenge"),
                     ],
                 )
 
             def _verify(self, ip: str, query: str) -> None:
                 config = shield.config
+                if len(query) > 4096:
+                    self._respond(
+                        403,
+                        b"Desafio invalido o expirado. Recarga la pagina.",
+                        [("Content-Type", "text/plain; charset=utf-8"), ("Cache-Control", "no-store")],
+                    )
+                    return
                 params = parse_qs(query, keep_blank_values=True)
                 token = (params.get("c") or [""])[0]
                 solution = (params.get("n") or [""])[0]

@@ -785,3 +785,349 @@ def test_db_scan_and_apply_from_daemon(tmp_path: Path, monkeypatch) -> None:
         assert daemon.vault.list()
     finally:
         daemon.state.close()
+
+
+def test_clean_respects_whitelist_and_checks_sha256(tmp_path: Path, monkeypatch) -> None:
+    target = _malicious_site_file(tmp_path)
+    digest = hashlib.sha256(target.read_bytes()).hexdigest()
+    daemon = _daemon(tmp_path)
+    try:
+        mismatch = daemon.dispatch(
+            {"cmd": "clean", "path": str(target), "sha256": "0" * 64}, peer_uid=0
+        )
+        assert mismatch["ok"]
+        assert not mismatch["data"]["applied"]
+        assert "cambió" in mismatch["data"]["skipped"][0]["reason"]
+
+        added = daemon.dispatch(
+            {
+                "cmd": "whitelist_add",
+                "path": str(target),
+                "site": "site1",
+                "sha256": digest,
+                "rule_ids": [],
+            },
+            peer_uid=0,
+        )
+        assert added["ok"], added
+        called = []
+        monkeypatch.setattr(
+            "antivirus360.daemon.server.apply_removal",
+            lambda *args, **kwargs: called.append(args),
+        )
+        cleaned = daemon.dispatch(
+            {"cmd": "clean", "path": str(target), "sha256": digest}, peer_uid=0
+        )
+        assert cleaned["ok"], cleaned
+        assert not cleaned["data"]["applied"]
+        assert not called
+        assert "lista blanca" in cleaned["data"]["skipped"][0]["reason"]
+    finally:
+        daemon.state.close()
+
+
+def test_cms_verify_discovers_addon_docroot(tmp_path: Path) -> None:
+    addon = tmp_path / "virtual" / "site1" / "fst" / "var" / "www" / "addon.example"
+    (addon / "wp-includes").mkdir(parents=True)
+    (addon / "wp-includes" / "version.php").write_text(
+        "<?php\n$wp_version = '6.7.1';\n", encoding="utf-8"
+    )
+    (addon / "composer.json").write_text("{}", encoding="utf-8")
+    daemon = _daemon(tmp_path)
+    try:
+        # WordPress detected in addon docroot even when /var/www/html does not exist;
+        # offline cache check verifies root discovery reached addon.example.
+        docroots = daemon._site_docroots("site1")
+        assert addon in docroots
+    finally:
+        daemon.state.close()
+
+
+def test_daemon_runs_blocking_commands_concurrently_without_global_lock(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import asyncio
+    import json as json_mod
+    import threading
+    from antivirus360.security import sign_envelope
+
+    secret = "b" * 64
+    secret_file = tmp_path / "panel.secret"
+    secret_file.write_text(secret, encoding="utf-8")
+    scanner = Scanner(
+        ScannerConfig(enable_yara=False, enable_php_ast=False, virtual_root=tmp_path / "virtual")
+    )
+    config = DaemonConfig(
+        socket_path=tmp_path / "daemon.sock",
+        state_db=tmp_path / "state.db",
+        vault_dir=tmp_path / "vault",
+        secret_file=secret_file,
+        prune_interval=0,
+    )
+    daemon = Daemon(config, scanner)
+    monkeypatch.setattr(daemon, "_is_panel", lambda uid: True)
+
+    audit_started = threading.Event()
+    release_audit = threading.Event()
+
+    class FakeReport:
+        def to_dict(self):
+            return {"issues": 0, "findings": [], "inventory": {}}
+
+    def slow_audit(*args, **kwargs):
+        audit_started.set()
+        assert release_audit.wait(timeout=3.0)
+        return FakeReport()
+
+    monkeypatch.setattr("antivirus360.daemon.server.run_host_audit", slow_audit)
+
+    async def exercise() -> None:
+        server_task = asyncio.create_task(daemon.serve())
+        while not config.socket_path.exists():
+            await asyncio.sleep(0.01)
+
+        async def rpc(payload: dict) -> dict:
+            reader, writer = await asyncio.open_unix_connection(str(config.socket_path))
+            try:
+                writer.write((json_mod.dumps(sign_envelope(payload, secret)) + "\n").encode())
+                await writer.drain()
+                line = await reader.readline()
+                return json_mod.loads(line.decode())
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        audit_task = asyncio.create_task(rpc({"cmd": "host_audit"}))
+        await asyncio.to_thread(lambda: audit_started.wait(timeout=2.0))
+        assert audit_started.is_set()
+
+        # Mientras host_audit está bloqueado, otro comando bloqueante debe responder de inmediato.
+        vault_resp = await asyncio.wait_for(rpc({"cmd": "vault_list"}), timeout=2.0)
+        assert vault_resp["ok"] is True
+
+        release_audit.set()
+        audit_resp = await asyncio.wait_for(audit_task, timeout=2.0)
+        assert audit_resp["ok"] is True
+
+        stop_resp = await rpc({"cmd": "shutdown"})
+        if not stop_resp.get("ok") and daemon._stop is not None:
+            daemon._stop.set()
+        await asyncio.wait_for(server_task, timeout=2.0)
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        daemon.state.close()
+
+
+def test_daemon_wires_feed_yara_dir_into_scanner(tmp_path: Path) -> None:
+    feed_dest = tmp_path / "custom_rules"
+    (feed_dest / "yara").mkdir(parents=True)
+    scanner = Scanner(
+        ScannerConfig(enable_yara=False, enable_php_ast=False, virtual_root=tmp_path / "virtual")
+    )
+    daemon = Daemon(
+        DaemonConfig(
+            socket_path=tmp_path / "daemon.sock",
+            state_db=tmp_path / "state.db",
+            vault_dir=tmp_path / "vault",
+            secret_file=tmp_path / "panel.secret",
+            rules_feed_dest=feed_dest,
+        ),
+        scanner,
+    )
+    try:
+        assert (feed_dest / "yara") in daemon.scanner.config.extra_rules_dirs
+    finally:
+        daemon.state.close()
+
+
+def test_scan_start_and_job_status_progress(tmp_path: Path, monkeypatch) -> None:
+    import time
+
+    webroot = tmp_path / "virtual" / "site1" / "fst" / "var" / "www" / "html"
+    webroot.mkdir(parents=True)
+    (webroot / "a.php").write_text("<?php echo 1;", encoding="utf-8")
+    (webroot / "b.php").write_text("<?php echo 2;", encoding="utf-8")
+    (webroot / "evil.php").write_text("<?php system($_POST['cmd']);", encoding="utf-8")
+    monkeypatch.setattr("antivirus360.daemon.server._path_uid", lambda path: 1234)
+    daemon = _daemon(tmp_path)
+    try:
+        missing = daemon.dispatch(
+            {"cmd": "scan_start", "path": str(webroot / "nope")}, peer_uid=0
+        )
+        assert not missing["ok"]
+
+        started = daemon.dispatch(
+            {"cmd": "scan_start", "path": str(webroot)}, peer_uid=1234
+        )
+        assert started["ok"], started
+        job_id = started["data"]["job_id"]
+
+        denied = daemon.dispatch(
+            {"cmd": "job_status", "job_id": job_id}, peer_uid=9999
+        )
+        assert not denied["ok"]
+
+        deadline = time.monotonic() + 3.0
+        snapshot = None
+        while time.monotonic() < deadline:
+            polled = daemon.dispatch({"cmd": "job_status", "job_id": job_id}, peer_uid=1234)
+            assert polled["ok"], polled
+            snapshot = polled["data"]
+            if snapshot["status"] != "running":
+                break
+            time.sleep(0.02)
+        assert snapshot is not None
+        assert snapshot["status"] == "completed"
+        assert snapshot["files_scanned"] == 3
+        assert snapshot["result"]["findings_count"] >= 1
+        assert daemon.state.list_incidents(site="site1")
+    finally:
+        daemon.state.close()
+
+
+def test_daemon_overflow_recovery_scans_missed_file(tmp_path: Path) -> None:
+    import time
+
+    webroot = tmp_path / "virtual" / "site1" / "fst" / "var" / "www" / "html"
+    webroot.mkdir(parents=True)
+    (webroot / "missed.php").write_text("<?php system($_POST['x']);", encoding="utf-8")
+    scanner = Scanner(
+        ScannerConfig(enable_yara=False, enable_php_ast=False, virtual_root=tmp_path / "virtual")
+    )
+    daemon = Daemon(
+        DaemonConfig(
+            socket_path=tmp_path / "daemon.sock",
+            state_db=tmp_path / "state.db",
+            vault_dir=tmp_path / "vault",
+            secret_file=tmp_path / "panel.secret",
+            watch_paths=(tmp_path / "virtual",),
+        ),
+        scanner,
+    )
+    try:
+        daemon._on_watch_overflow()
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            if daemon.watchdog_status()["results"]["overflow_recoveries"] >= 1:
+                break
+            time.sleep(0.02)
+        assert daemon.watchdog_status()["results"]["overflow_recoveries"] >= 1
+        assert daemon.state.list_incidents(site="site1")
+    finally:
+        daemon._watch_stop.set()
+        if daemon._overflow_thread is not None:
+            daemon._overflow_thread.join(timeout=1.0)
+        daemon.state.close()
+
+
+def test_daemon_waf_loop_ingests_events(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+    import json as json_mod
+    from antivirus360.security import sign_envelope
+
+    log = tmp_path / "error_log"
+    log.write_text(
+        "[Thu Dec 17 12:00:00.123456 2026] [security2:error] [pid 1:tid 2] "
+        "[client 203.0.113.9:54321] ModSecurity: Access denied with code 403 (phase 2). "
+        '[id "900001"] [msg "A360-900001"] [hostname "www.ejemplo.test"] '
+        '[uri "/wp-content/uploads/evil.php"]\n',
+        encoding="utf-8",
+    )
+    secret = "c" * 64
+    secret_file = tmp_path / "panel.secret"
+    secret_file.write_text(secret, encoding="utf-8")
+    banned: list[str] = []
+    monkeypatch.setattr(
+        "antivirus360.waf.ban_ip", lambda ip, **kwargs: banned.append(ip) or True
+    )
+    scanner = Scanner(
+        ScannerConfig(enable_yara=False, enable_php_ast=False, virtual_root=tmp_path / "virtual")
+    )
+    config = DaemonConfig(
+        socket_path=tmp_path / "daemon.sock",
+        state_db=tmp_path / "state.db",
+        vault_dir=tmp_path / "vault",
+        secret_file=secret_file,
+        prune_interval=0,
+        waf_logs=(log,),
+        waf_auto_ban=True,
+        waf_poll_interval=0.05,
+    )
+    daemon = Daemon(config, scanner)
+
+    async def exercise() -> None:
+        server_task = asyncio.create_task(daemon.serve())
+        while not config.socket_path.exists():
+            await asyncio.sleep(0.01)
+        for _ in range(30):
+            if daemon.state.count_waf_events() >= 1 and "203.0.113.9" in banned:
+                break
+            await asyncio.sleep(0.03)
+        assert daemon.state.count_waf_events() == 1
+        assert "203.0.113.9" in banned
+        reader, writer = await asyncio.open_unix_connection(str(config.socket_path))
+        writer.write((json_mod.dumps(sign_envelope({"cmd": "shutdown"}, secret)) + "\n").encode())
+        await writer.drain()
+        line = await reader.readline()
+        stop_resp = json_mod.loads(line.decode())
+        writer.close()
+        await writer.wait_closed()
+        if not stop_resp.get("ok") and daemon._stop is not None:
+            daemon._stop.set()
+        await asyncio.wait_for(server_task, timeout=2.0)
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        daemon.state.close()
+
+
+def test_daemon_rules_update_syncs_clamav_signatures(tmp_path: Path, monkeypatch) -> None:
+    import sys
+    import types
+
+    feed_dest = tmp_path / "feed"
+    clamav_db = tmp_path / "clamav_db"
+    clamav_db.mkdir()
+    scanner = Scanner(
+        ScannerConfig(enable_yara=False, enable_php_ast=False, virtual_root=tmp_path / "virtual")
+    )
+    daemon = Daemon(
+        DaemonConfig(
+            socket_path=tmp_path / "daemon.sock",
+            state_db=tmp_path / "state.db",
+            vault_dir=tmp_path / "vault",
+            secret_file=tmp_path / "panel.secret",
+            rules_feed_manifest="https://example.invalid/manifest.json",
+            rules_feed_archive="https://example.invalid/yara.zip",
+            rules_feed_clamav="https://example.invalid/clamav.zip",
+            rules_feed_dest=feed_dest,
+            clamav_db_dir=clamav_db,
+        ),
+        scanner,
+    )
+
+    def fake_update(manifest_url, archive_url, dest_root, **kwargs):
+        (Path(dest_root) / "yara").mkdir(parents=True, exist_ok=True)
+        (Path(dest_root) / "clamav").mkdir(parents=True, exist_ok=True)
+        (Path(dest_root) / "clamav" / "feed.ldb").write_text("Sig:0:*:deadbeef\n", encoding="utf-8")
+        return {"version": "2", "yara_files": 1, "clamav_files": 1}
+
+    monkeypatch.setattr("antivirus360.feed.update_from_urls", fake_update)
+    monkeypatch.setattr(
+        "antivirus360.feed.subprocess.run",
+        lambda *args, **kwargs: types.SimpleNamespace(returncode=0, stdout="", stderr=""),
+    )
+    try:
+        res = daemon.dispatch({"cmd": "rules_update"}, peer_uid=0)
+        assert res["ok"], res
+        assert res["data"]["update"]["clamav_sync"]["synced"] == 1
+        assert res["data"]["update"]["clamav_sync"]["reloaded"] is True
+        assert (clamav_db / "a360-feed.ldb").is_file()
+    finally:
+        daemon.state.close()
+
+
+

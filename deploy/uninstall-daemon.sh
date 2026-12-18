@@ -5,6 +5,8 @@ set -euo pipefail
 
 ROOT=${A360_ROOT:-/opt/antivirus360}
 STATE_DIR=${A360_STATE_DIR:-/var/lib/antivirus360}
+SOCKET_DIR=${A360_SOCKET_DIR:-/.socket/antivirus360}
+CONFIG_DIR=${A360_CONFIG_DIR:-/etc/antivirus360}
 SRC=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 PURGE=0
 for ARG in "$@"; do
@@ -27,14 +29,15 @@ rm -f /etc/monit.d/antivirus360.conf
 monit reload >/dev/null 2>&1 || true
 rm -f /usr/local/bin/a360 /usr/local/bin/a360-compare \
       /usr/local/bin/a360-healthcheck /usr/local/bin/a360-healthguard
-rm -f /.socket/antivirus360/daemon.sock 2>/dev/null || true
-rmdir /.socket/antivirus360 2>/dev/null || true
+rm -f "$SOCKET_DIR/daemon.sock" 2>/dev/null || true
+rmdir "$SOCKET_DIR" 2>/dev/null || true
 
 if [ "$PURGE" -eq 1 ]; then
-  rm -rf "$STATE_DIR" /etc/antivirus360
-  # Reglas de versiones anteriores (WAF y Fail2ban).
-  rm -f /etc/httpd/modsecurity.d/antivirus360.conf
+  rm -rf "$STATE_DIR" "$CONFIG_DIR"
+  # Reglas de versiones anteriores (WAF por sitio, ModSecurity y Fail2ban).
+  rm -f /etc/httpd/modsecurity.d/antivirus360.conf /etc/httpd/conf/site*/antivirus360-waf.conf
   rm -f /etc/fail2ban/filter.d/antivirus360-modsec.conf /etc/fail2ban/jail.d/99-antivirus360.local
+  fail2ban-client reload >/dev/null 2>&1 || true
 fi
 
 # El código se retira siempre; se conserva un checkout de git (repo == instalación).

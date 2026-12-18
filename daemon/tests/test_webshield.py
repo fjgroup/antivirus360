@@ -471,3 +471,106 @@ def test_proxy_streams_response_without_content_length() -> None:
         proxy.stop()
         backend.shutdown()
         backend.server_close()
+
+
+def test_proxy_rate_limits_verify_endpoint() -> None:
+    backend = _start_backend(_BackendHandler)
+    proxy = ShieldProxy(
+        ShieldConfig(
+            secret=SECRET,
+            listen_host="127.0.0.1",
+            listen_port=0,
+            backend_host="127.0.0.1",
+            backend_port=backend.server_address[1],
+            difficulty=1,
+            rate_limit=1,
+            rate_window=60,
+        )
+    )
+    proxy.start()
+    try:
+        port = proxy.address[1]
+        token = create_challenge(SECRET)
+        _ts, nonce = parse_challenge(SECRET, token, ttl=300)
+        sol = solve_pow(nonce, 1)
+        query = urlencode({"c": token, "n": sol, "next": "/"})
+        first = _request(port, "GET", f"/__a360/verify?{query}")
+        assert first[0] == 303
+        second = _request(port, "GET", f"/__a360/verify?{query}")
+        assert second[0] == 429
+    finally:
+        proxy.stop()
+        backend.shutdown()
+        backend.server_close()
+
+
+def test_proxy_ignores_spoofed_leftmost_xff_and_invalid_ip(tmp_path) -> None:
+    reputation = tmp_path / "reputation.txt"
+    reputation.write_text("198.51.100.77\n", encoding="utf-8")
+    backend = _start_backend(_BackendHandler)
+    proxy = _start_proxy(
+        backend,
+        trust_proxy=True,
+        trusted_proxies=("127.0.0.1", "10.0.0.0/8"),
+        reputation_files=(str(reputation),),
+        reputation_block=True,
+    )
+    try:
+        port = proxy.address[1]
+        # El atacante envía X-Forwarded-For falso (8.8.8.8) y el proxy añade IP real + hop confiable.
+        status, _headers, _body = _request(
+            port,
+            "GET",
+            "/",
+            headers={"X-Forwarded-For": "8.8.8.8, 198.51.100.77, 10.0.0.2"},
+        )
+        assert status == 403
+        # IP limpia detrás de hop confiable no se bloquea y cabeceras basura no rompen.
+        status_clean, _h, _b = _request(
+            port,
+            "GET",
+            "/",
+            headers={"X-Forwarded-For": "basura, 203.0.113.10, 10.0.0.2"},
+        )
+        assert status_clean == 200
+    finally:
+        proxy.stop()
+        backend.shutdown()
+        backend.server_close()
+
+
+def test_reputation_list_matches_hosts_and_ipv6(tmp_path) -> None:
+    path = tmp_path / "reputation.txt"
+    path.write_text(
+        "192.0.2.99\n198.51.100.0/24\n2001:db8:abcd::1\n2001:db8:1234::/48\n",
+        encoding="utf-8",
+    )
+    rep = ReputationList((str(path),))
+    assert len(rep) == 4
+    assert rep.matches("192.0.2.99")
+    assert not rep.matches("192.0.2.100")
+    assert rep.matches("198.51.100.42")
+    assert rep.matches("2001:db8:abcd::1")
+    assert rep.matches("2001:db8:1234:ffff::5")
+    assert not rep.matches("2001:db8:9999::1")
+    assert not rep.matches("no-es-ip")
+
+
+def test_proxy_health_endpoint_and_security_headers(stack: ShieldProxy) -> None:
+    import json as json_mod
+
+    port = stack.address[1]
+    status, headers, body = _request(port, "GET", "/__a360/health")
+    assert status == 200
+    assert json_mod.loads(body.decode("utf-8")) == {"ok": True, "service": "webshield"}
+    assert headers.get("X-Content-Type-Options") == "nosniff"
+    assert headers.get("X-Frame-Options") == "DENY"
+    assert headers.get("Referrer-Policy") == "no-referrer"
+
+    c_status, c_headers, _body = _request(port, "GET", "/wp-login.php")
+    assert c_status == 200
+    assert c_headers.get("X-Content-Type-Options") == "nosniff"
+    assert c_headers.get("X-Frame-Options") == "DENY"
+    assert "default-src 'none'" in (c_headers.get("Content-Security-Policy") or "")
+
+

@@ -79,3 +79,13 @@ def test_ban_ip_only_public_and_calls_fail2ban() -> None:
 
     assert ban_ip("8.8.8.8", runner=runner)
     assert calls == [["fail2ban-client", "set", "antivirus360-modsec", "banip", "8.8.8.8"]]
+
+
+def test_parse_modsecurity_new_rules_are_high_severity() -> None:
+    for rule_id in ("900012", "900013"):
+        line = MODSEC_LINE.replace('900001', rule_id)
+        event = parse_modsecurity(line, {"site1": "ejemplo.test"})
+        assert event is not None
+        assert event.rule_id == rule_id
+        assert event.severity.value == "high"
+

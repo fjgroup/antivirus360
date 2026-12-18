@@ -27,19 +27,23 @@ class PhpAstWorker:
         php_binary: str = "php",
         timeout: float = 30.0,
         memory_limit: str = "256M",
+        max_requests: int = 500,
     ) -> None:
         self.worker_path = Path(worker_path)
         self.php_binary = php_binary
         self.timeout = timeout
         self.memory_limit = memory_limit
+        self.max_requests = max(0, int(max_requests))
         self._process: subprocess.Popen[str] | None = None
         self._stderr: tempfile.TemporaryFile[str] | None = None
+        self._requests = 0
         self._lock = threading.Lock()
 
     # -- lifecycle ---------------------------------------------------------
     def start(self) -> None:
         if self._process is not None and self._process.poll() is None:
             return
+        self._cleanup_handles()
         if not self.worker_path.is_file():
             raise PhpWorkerError(f"no existe el worker PHP: {self.worker_path}")
         self._stderr = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
@@ -73,29 +77,57 @@ class PhpAstWorker:
                 bufsize=1,
                 **popen_extra,
             )
+            self._requests = 0
         except OSError as exc:
+            self._cleanup_handles()
             raise PhpWorkerError(f"no se pudo iniciar PHP: {exc}") from exc
+
+    def _cleanup_handles(self) -> None:
+        if self._stderr is not None:
+            try:
+                self._stderr.close()
+            except Exception:
+                pass
+            self._stderr = None
+        self._process = None
+        self._requests = 0
 
     def close(self) -> None:
         process = self._process
-        if process is not None and process.poll() is None:
-            try:
-                if process.stdin:
-                    process.stdin.write(json.dumps({"id": "shutdown", "cmd": "shutdown"}) + "\n")
-                    process.stdin.flush()
+        if process is not None:
+            if process.poll() is None:
+                try:
+                    if process.stdin:
+                        process.stdin.write(json.dumps({"id": "shutdown", "cmd": "shutdown"}) + "\n")
+                        process.stdin.flush()
                     process.wait(timeout=2)
-            except Exception:
-                process.terminate()
-        self._process = None
-        if self._stderr is not None:
-            self._stderr.close()
-            self._stderr = None
+                except Exception:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=1)
+                    except Exception:
+                        process.kill()
+                        try:
+                            process.wait(timeout=1)
+                        except Exception:
+                            pass
+            else:
+                try:
+                    process.wait(timeout=1)
+                except Exception:
+                    pass
+        self._cleanup_handles()
 
     def kill(self) -> None:
         process = self._process
-        if process is not None and process.poll() is None:
-            process.kill()
-        self._process = None
+        if process is not None:
+            if process.poll() is None:
+                process.kill()
+            try:
+                process.wait(timeout=1)
+            except Exception:
+                pass
+        self._cleanup_handles()
 
     def __enter__(self) -> "PhpAstWorker":
         self.start()
@@ -107,6 +139,8 @@ class PhpAstWorker:
     # -- protocol ----------------------------------------------------------
     def request(self, payload: dict[str, Any], timeout: float | None = None) -> dict[str, Any]:
         with self._lock:
+            if self.max_requests > 0 and self._requests >= self.max_requests:
+                self.close()
             self.start()
             process = self._process
             assert process is not None and process.stdin is not None
@@ -114,11 +148,15 @@ class PhpAstWorker:
                 process.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
                 process.stdin.flush()
             except OSError as exc:
+                self.kill()
                 raise PhpWorkerError(f"worker PHP no disponible: {exc}") from exc
 
             line = self._readline(timeout if timeout is not None else self.timeout)
             if not line:
-                raise PhpWorkerError(f"el worker PHP terminó inesperadamente. stderr: {self._read_stderr()}")
+                stderr = self._read_stderr()
+                self.kill()
+                raise PhpWorkerError(f"el worker PHP terminó inesperadamente. stderr: {stderr}")
+            self._requests += 1
             try:
                 response = json.loads(line)
             except json.JSONDecodeError as exc:
@@ -181,6 +219,7 @@ class PhpAstPool:
         php_binary: str = "php",
         timeout: float = 30.0,
         memory_limit: str = "256M",
+        max_requests: int = 500,
     ) -> None:
         self._workers = [
             PhpAstWorker(
@@ -188,6 +227,7 @@ class PhpAstPool:
                 php_binary=php_binary,
                 timeout=timeout,
                 memory_limit=memory_limit,
+                max_requests=max_requests,
             )
             for _ in range(max(1, size))
         ]

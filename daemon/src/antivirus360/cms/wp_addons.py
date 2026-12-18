@@ -221,6 +221,8 @@ def _verify_directory(
         return status
     present: set[str] = set()
     for relative, expected in manifest.items():
+        if not _is_safe_relative(relative):
+            continue
         path = directory / relative
         if not path.is_file() or path.is_symlink():
             continue
@@ -259,11 +261,15 @@ def _zip_manifest(content: bytes) -> dict[str, str]:
         for info in archive.infolist():
             if info.is_dir():
                 continue
-            parts = Path(info.filename).parts
-            if not parts or parts[-1] in _IGNORED_NAMES:
+            parts = Path(info.filename.replace("\\", "/")).parts
+            if not parts or ".." in parts or Path(info.filename).is_absolute():
+                continue
+            if parts[-1] in _IGNORED_NAMES:
                 continue
             # Los ZIP de WordPress.org envuelven todo en <slug>/.
             relative = Path(*parts[1:]).as_posix() if len(parts) > 1 else parts[0]
+            if not _is_safe_relative(relative):
+                continue
             manifest[relative] = hashlib.md5(archive.read(info)).hexdigest()
     return manifest
 
@@ -306,3 +312,10 @@ def _md5_file(path: Path) -> str:
 
 def _safe(value: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", value) or "unknown"
+
+
+def _is_safe_relative(relative: str) -> bool:
+    if not relative or relative.startswith(("/", "\\")) or "\\" in relative:
+        return False
+    parts = relative.split("/")
+    return all(part not in ("", ".", "..") for part in parts)

@@ -9,7 +9,13 @@ from pathlib import Path
 import pytest
 
 from antivirus360.config import ScannerConfig
-from antivirus360.feed import FeedError, apply_feed, current_version, load_manifest
+from antivirus360.feed import (
+    FeedError,
+    apply_feed,
+    current_version,
+    load_manifest,
+    sync_clamav_signatures,
+)
 from antivirus360.scanner import Scanner
 from antivirus360.scanner.yara_engine import YARA_AVAILABLE
 
@@ -117,3 +123,46 @@ def test_reload_rules_refreshes_version(tmp_path: Path) -> None:
         assert scanner.rules_version != before
     finally:
         scanner.close()
+
+
+def test_sync_clamav_signatures_copies_removes_stale_and_reloads(tmp_path: Path, monkeypatch) -> None:
+    import types
+
+    src = tmp_path / "feed" / "clamav"
+    src.mkdir(parents=True)
+    db = tmp_path / "clamav_db"
+    db.mkdir()
+
+    (src / "rules.ldb").write_text("Sig1:0:*:4141\n", encoding="utf-8")
+    (db / "a360-stale.ndb").write_text("old\n", encoding="utf-8")
+    (db / "main.cvd").write_text("system-db\n", encoding="utf-8")
+
+    reloads: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        reloads.append(list(cmd))
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("antivirus360.feed.subprocess.run", fake_run)
+
+    first = sync_clamav_signatures(src, db)
+    assert first["synced"] == 1
+    assert first["removed"] == 1
+    assert first["reloaded"] is True
+    assert (db / "a360-rules.ldb").is_file()
+    assert not (db / "a360-stale.ndb").exists()
+    assert (db / "main.cvd").is_file()
+    assert len(reloads) == 1
+
+    # Segunda sincronización sin cambios no debe recargar clamd.
+    second = sync_clamav_signatures(src, db)
+    assert second["synced"] == 0
+    assert second["unchanged"] == 1
+    assert second["reloaded"] is False
+    assert len(reloads) == 1
+
+    # Directorio destino inexistente omite sin fallo.
+    missing = sync_clamav_signatures(src, tmp_path / "nonexistent")
+    assert missing["synced"] == 0
+    assert "skipped" in missing
+

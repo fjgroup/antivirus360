@@ -211,6 +211,12 @@ class FanotifySource:
                 paths.append(path)
         return paths
 
+    def consume_overflow(self) -> bool:
+        """Devuelve si hubo FAN_Q_OVERFLOW desde la última lectura y reinicia la bandera."""
+        seen = self.overflow
+        self.overflow = False
+        return seen
+
     def close(self) -> None:
         if self.fd >= 0:
             os.close(self.fd)

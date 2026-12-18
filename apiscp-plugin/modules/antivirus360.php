@@ -14,21 +14,24 @@ class Antivirus360_Module extends Module_Skeleton
     // /.socket es visible dentro del jail de ApisCP (como MySQL o PHP).
     public const DAEMON_SOCKET = '/.socket/antivirus360/daemon.sock';
 
-    // El instalador sustituye este marcador por el secreto compartido con el
-    // daemon (/etc/antivirus360/panel.secret). Vacío = peticiones sin firma.
+    // El instalador sustituye estos marcadores por el token HMAC exclusivo del
+    // panel (/etc/antivirus360/panel.token) y su identificador de clave ("panel").
     private const HMAC_SECRET = '__A360_HMAC_SECRET__';
+    private const KEY_ID = '__A360_KEY_ID__';
 
     protected $exportedFunctions = [
-        '*' => PRIVILEGE_SITE | PRIVILEGE_USER,
-        'status' => PRIVILEGE_SITE | PRIVILEGE_USER | PRIVILEGE_ADMIN,
-        'incidents' => PRIVILEGE_SITE | PRIVILEGE_USER | PRIVILEGE_ADMIN,
+        '*' => PRIVILEGE_SITE,
+        'status' => PRIVILEGE_SITE | PRIVILEGE_ADMIN,
+        'incidents' => PRIVILEGE_SITE | PRIVILEGE_ADMIN,
         'scan' => PRIVILEGE_SITE | PRIVILEGE_ADMIN,
+        'scan_start' => PRIVILEGE_SITE | PRIVILEGE_ADMIN,
+        'job_status' => PRIVILEGE_SITE | PRIVILEGE_ADMIN,
         'cms_verify' => PRIVILEGE_SITE | PRIVILEGE_ADMIN,
         'db_scan' => PRIVILEGE_SITE | PRIVILEGE_ADMIN,
         'db_apply' => PRIVILEGE_ADMIN,
-        'vault_list' => PRIVILEGE_SITE | PRIVILEGE_USER | PRIVILEGE_ADMIN,
-        'vault_diff' => PRIVILEGE_SITE | PRIVILEGE_USER | PRIVILEGE_ADMIN,
-        'whitelist_list' => PRIVILEGE_SITE | PRIVILEGE_USER,
+        'vault_list' => PRIVILEGE_SITE | PRIVILEGE_ADMIN,
+        'vault_diff' => PRIVILEGE_SITE | PRIVILEGE_ADMIN,
+        'whitelist_list' => PRIVILEGE_SITE,
         'restore' => PRIVILEGE_SITE | PRIVILEGE_ADMIN,
         'whitelist' => PRIVILEGE_SITE,
         'whitelist_remove' => PRIVILEGE_SITE,
@@ -67,7 +70,11 @@ class Antivirus360_Module extends Module_Skeleton
     public function status(): array|false
     {
         $site = $this->siteId();
-        return $this->daemon('status', $site !== '' ? ['site' => $site] : []);
+        $result = $this->daemon('status', $site !== '' ? ['site' => $site] : []);
+        if (is_array($result) && !isset($result['error'])) {
+            $result['site'] = $site;
+        }
+        return $result;
     }
 
     /**
@@ -86,9 +93,9 @@ class Antivirus360_Module extends Module_Skeleton
     }
 
     /**
-     * Escaneo bajo demanda del sitio (o de una subruta válida).
+     * Valida y resuelve una ruta de escaneo dentro de la cuenta del sitio.
      */
-    public function scan(string $path = ''): array|false
+    private function resolveSiteScanPath(string $path = ''): string|false
     {
         if (!$this->site) {
             return error('el escaneo requiere una cuenta de sitio');
@@ -103,7 +110,42 @@ class Antivirus360_Module extends Module_Skeleton
         if ($real !== $baseReal && !str_starts_with($real, $baseReal . DIRECTORY_SEPARATOR)) {
             return error('ruta fuera del sitio');
         }
+        return $real;
+    }
+
+    /**
+     * Escaneo bajo demanda del sitio (o de una subruta válida).
+     */
+    public function scan(string $path = ''): array|false
+    {
+        $real = $this->resolveSiteScanPath($path);
+        if ($real === false) {
+            return false;
+        }
         return $this->daemon('scan', ['path' => $real]);
+    }
+
+    /**
+     * Inicia un escaneo asíncrono en segundo plano y devuelve su job_id.
+     */
+    public function scan_start(string $path = ''): array|false
+    {
+        $real = $this->resolveSiteScanPath($path);
+        if ($real === false) {
+            return false;
+        }
+        return $this->daemon('scan_start', ['path' => $real]);
+    }
+
+    /**
+     * Consulta el estado y progreso de un trabajo en curso.
+     */
+    public function job_status(string $jobId): array|false
+    {
+        if (preg_match('/^[a-f0-9]{8,64}$/i', $jobId) !== 1) {
+            return error('identificador de trabajo inválido');
+        }
+        return $this->daemon('job_status', ['job_id' => strtolower($jobId)]);
     }
 
     /**
@@ -275,7 +317,12 @@ class Antivirus360_Module extends Module_Skeleton
         if ($target === null) {
             return error('incidente no encontrado');
         }
-        $result = $this->daemon('clean', ['path' => (string) ($target['path'] ?? '')]);
+        $cleanParams = ['path' => (string) ($target['path'] ?? '')];
+        $digest = (string) ($target['sha256'] ?? '');
+        if (preg_match('/^[0-9a-fA-F]{64}$/', $digest) === 1) {
+            $cleanParams['sha256'] = strtolower($digest);
+        }
+        $result = $this->daemon('clean', $cleanParams);
         if (!is_array($result) || isset($result['error'])) {
             return error(
                 'No se pudo limpiar: %s',
@@ -373,13 +420,60 @@ class Antivirus360_Module extends Module_Skeleton
     /**
      * Restringe la escritura del servidor web en el sitio (webapp:fortify).
      */
-    public function fortify(): bool
+    public function fortify(string $docroot = ''): bool
     {
         if (!$this->site) {
             return error('la fortificación requiere una cuenta de sitio');
         }
-        $result = \cmd('webapp_fortify', $this->domain, '/var/www/html');
-        if (!$result) {
+        $base = realpath($this->domain_fs_path());
+        if ($base === false) {
+            return error('no se encontró la raíz del sitio');
+        }
+        $www = $base . '/var/www';
+        $targets = [];
+        if ($docroot !== '') {
+            if (preg_match('#^/var/www/[A-Za-z0-9_.-]+$#', $docroot) !== 1) {
+                return error('ruta de fortificación inválida');
+            }
+            $candidate = $www . '/' . basename($docroot);
+            if (!is_dir($candidate) || is_link($candidate)) {
+                return error('la carpeta indicada no existe');
+            }
+            $targets[] = $docroot;
+        } elseif (is_dir($www) && !is_link($www)) {
+            if (is_dir($www . '/html') && !is_link($www . '/html')) {
+                $targets[] = '/var/www/html';
+            }
+            $appMarkers = ['wp-config.php', 'wp-includes', 'configuration.php', 'artisan', 'composer.json', 'index.php'];
+            foreach (@scandir($www) ?: [] as $entry) {
+                if ($entry === '.' || $entry === '..' || $entry === 'html') {
+                    continue;
+                }
+                if (preg_match('/^[A-Za-z0-9_.-]+$/', $entry) !== 1) {
+                    continue;
+                }
+                $full = $www . '/' . $entry;
+                if (!is_dir($full) || is_link($full)) {
+                    continue;
+                }
+                foreach ($appMarkers as $marker) {
+                    if (file_exists($full . '/' . $marker)) {
+                        $targets[] = '/var/www/' . $entry;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!$targets) {
+            $targets[] = '/var/www/html';
+        }
+        $ok = false;
+        foreach ($targets as $target) {
+            if (\cmd('webapp_fortify', $this->domain, $target)) {
+                $ok = true;
+            }
+        }
+        if (!$ok) {
             // El comando de ApisCP ya dejó el motivo en el buffer de mensajes.
             return false;
         }
@@ -476,9 +570,18 @@ class Antivirus360_Module extends Module_Skeleton
         }
         $ts = time();
         $nonce = bin2hex(random_bytes(16));
-        $sig = hash_hmac('sha256', $ts . '.' . $nonce . '.' . $inner, $secret);
+        $keyId = self::KEY_ID;
+        $hasKeyId = $keyId !== '' && !str_starts_with($keyId, '__A360_');
+        $transcript = $hasKeyId
+            ? $ts . '.' . $nonce . '.' . $keyId . '.' . $inner
+            : $ts . '.' . $nonce . '.' . $inner;
+        $sig = hash_hmac('sha256', $transcript, $secret);
+        $envelope = ['q' => $inner, 'ts' => $ts, 'nonce' => $nonce, 'sig' => $sig];
+        if ($hasKeyId) {
+            $envelope['kid'] = $keyId;
+        }
         $payload = json_encode(
-            ['q' => $inner, 'ts' => $ts, 'nonce' => $nonce, 'sig' => $sig],
+            $envelope,
             JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
         );
         if ($payload === false) {

@@ -158,6 +158,8 @@ def verify_wordpress(
 
     present: set[str] = set()
     for relative, expected in manifest.items():
+        if not _is_safe_relative(relative):
+            continue
         path = installation.root / relative
         if not path.is_file() or path.is_symlink():
             continue
@@ -240,6 +242,9 @@ def restore_wordpress(
     skipped: list[str] = []
 
     for relative, item in sorted(wanted.items()):
+        if not _is_safe_relative(relative):
+            skipped.append(relative)
+            continue
         data = contents.get(relative)
         expected = manifest.get(relative)
         if data is None or expected is None:
@@ -249,6 +254,9 @@ def restore_wordpress(
             skipped.append(relative)
             continue
         target = report.installation.root / relative
+        if target.is_symlink():
+            skipped.append(relative)
+            continue
         if dry_run:
             restored.append(relative)
             continue
@@ -274,13 +282,19 @@ def restore_wordpress(
             logical_path=relative,
         )
         # El manifiesto puede incluir rutas cuyo directorio padre fue eliminado.
-        target.parent.mkdir(parents=True, exist_ok=True)
+        _ensure_parent_dirs(
+            target.parent,
+            report.installation.root,
+            uid=getattr(stat, "st_uid", None),
+            gid=getattr(stat, "st_gid", None),
+        )
         atomic_write(
             target,
             data,
             mode=int(getattr(stat, "st_mode", 0o644)) & 0o7777,
             uid=getattr(stat, "st_uid", None),
             gid=getattr(stat, "st_gid", None),
+            safe_root=report.installation.root,
         )
         vault.mark_applied(entry.incident_id, hashlib.md5(data).hexdigest())
         restored.append(relative)
@@ -347,3 +361,30 @@ def _strip_package_prefix(name: str) -> str:
 
 def _safe(value: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]", "_", value)
+
+
+def _is_safe_relative(relative: str) -> bool:
+    if not relative or relative.startswith(("/", "\\")):
+        return False
+    parts = relative.replace("\\", "/").split("/")
+    return all(part not in ("", ".", "..") for part in parts)
+
+
+def _ensure_parent_dirs(
+    target_dir: Path, root: Path, *, uid: int | None, gid: int | None
+) -> None:
+    root_resolved = root.resolve(strict=False)
+    missing: list[Path] = []
+    current = target_dir
+    while current != root_resolved and not current.exists():
+        missing.append(current)
+        current = current.parent
+        if current == current.parent:
+            break
+    for directory in reversed(missing):
+        directory.mkdir(mode=0o755, exist_ok=True)
+        if uid is not None and hasattr(os, "chown"):
+            try:
+                os.chown(directory, uid, gid if gid is not None else -1)
+            except OSError:
+                pass
