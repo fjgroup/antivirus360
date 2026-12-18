@@ -269,8 +269,9 @@ def test_restart_schedules_systemd_run(tmp_path: Path, monkeypatch) -> None:
         response = daemon.dispatch({"cmd": "restart"}, peer_uid=0)
         assert response["ok"], response
         assert calls and calls[0][0] == "systemd-run"
-        assert "antivirus360d" in calls[0]
-        assert "antivirus360-webshield" in calls[0]
+        script = calls[0][-1]
+        assert "systemctl try-restart antivirus360d" in script
+        assert "antivirus360-webshield" in script
     finally:
         daemon.state.close()
 

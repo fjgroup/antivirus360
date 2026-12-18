@@ -1374,16 +1374,19 @@ class Daemon:
 
     def _schedule_restart(self) -> dict[str, Any]:
         """Reinicia los servicios fuera del cgroup del daemon (sobrevive al reinicio)."""
+        script = (
+            "systemctl try-restart antivirus360d; "
+            "systemctl try-restart antivirus360-webshield 2>/dev/null || true"
+        )
         command = [
             "systemd-run",
             "--on-active=3",
             "--collect",
             "--unit=antivirus360-restart",
             "--description=Antivirus360 restart",
-            "/usr/bin/systemctl",
-            "try-restart",
-            "antivirus360d",
-            "antivirus360-webshield",
+            "/bin/sh",
+            "-c",
+            script,
         ]
         return self._schedule_unit(command, "el reinicio")
 
