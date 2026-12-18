@@ -43,6 +43,8 @@ class Antivirus360_Module extends Module_Skeleton
         'hash_blacklist' => PRIVILEGE_ADMIN,
         'unlearn_hash' => PRIVILEGE_ADMIN,
         'daemon_status' => PRIVILEGE_ADMIN,
+        'restart' => PRIVILEGE_ADMIN,
+        'update' => PRIVILEGE_ADMIN,
         'host_audit' => PRIVILEGE_ADMIN,
         'waf_events' => PRIVILEGE_SITE | PRIVILEGE_ADMIN,
         'waf_rules' => PRIVILEGE_ADMIN,
@@ -523,6 +525,22 @@ class Antivirus360_Module extends Module_Skeleton
     public function daemon_status(): array|false
     {
         return $this->daemon('status');
+    }
+
+    /**
+     * Reinicia los servicios de Antivirus360 (solo administrador).
+     */
+    public function restart(): array|false
+    {
+        return $this->daemon('restart');
+    }
+
+    /**
+     * Actualiza Antivirus360 desde GitHub y reinstala (solo administrador).
+     */
+    public function update(): array|false
+    {
+        return $this->daemon('update');
     }
 
     /**

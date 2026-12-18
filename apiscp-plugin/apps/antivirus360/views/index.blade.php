@@ -762,6 +762,55 @@
             @endif
         </div>
     </div>
+
+    @php
+        $restartResult = \Session::get('a360_restart');
+        $updateResult = \Session::get('a360_update');
+    @endphp
+    <div class="card mt-3">
+        <div class="card-header">
+            <i class="fa fa-wrench"></i> Mantenimiento
+        </div>
+        <div class="card-body">
+            <p class="small text-muted">
+                La actualización descarga los cambios de GitHub y reinstala el servicio;
+                el reinicio solo levanta de nuevo los servicios. Ambas tareas se ejecutan
+                en segundo plano: el panel puede dejar de responder unos segundos.
+            </p>
+            <div class="d-flex flex-wrap">
+                <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/update"
+                      class="mr-2 mb-2"
+                      onsubmit="return confirm('¿Actualizar Antivirus360 desde GitHub y reinstalar? Los servicios se reiniciarán.');">
+                    <input type="hidden" name="_token" value="{{ $csrf }}">
+                    <button type="submit" class="btn btn-sm btn-outline-primary">
+                        <i class="fa fa-cloud-download"></i> Actualizar desde GitHub
+                    </button>
+                </form>
+                <form method="POST" action="{{ \Template_Engine::app('antivirus360') }}/restart"
+                      class="mb-2"
+                      onsubmit="return confirm('¿Reiniciar los servicios de Antivirus360?');">
+                    <input type="hidden" name="_token" value="{{ $csrf }}">
+                    <button type="submit" class="btn btn-sm btn-outline-secondary">
+                        <i class="fa fa-refresh"></i> Reiniciar Antivirus360
+                    </button>
+                </form>
+            </div>
+            @foreach (['a360_update' => ['result' => $updateResult, 'ok' => 'Actualización programada'], 'a360_restart' => ['result' => $restartResult, 'ok' => 'Reinicio programado']] as $item)
+                @if (is_array($item['result']))
+                    @if (isset($item['result']['error']))
+                        <div class="alert alert-warning small mb-1">{{ $item['result']['error'] }}</div>
+                    @else
+                        <div class="alert alert-success small mb-1">
+                            {{ $item['ok'] }}.
+                            @if (!empty($item['result']['log']))
+                                Registro: <code>{{ $item['result']['log'] }}</code>
+                            @endif
+                        </div>
+                    @endif
+                @endif
+            @endforeach
+        </div>
+    </div>
 @endif
 <div class="card mt-3 border-danger">
     <div class="card-header text-danger">

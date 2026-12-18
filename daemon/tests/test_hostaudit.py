@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from antivirus360.hostaudit import (
@@ -140,6 +141,9 @@ def test_audit_php_ini_persistence_and_suid_files(tmp_path: Path) -> None:
     assert ini_rules.count("A360-HOST-PHP-URL-INCLUDE") == 2
 
     suid_findings = audit_suid_files([("site1", root)])
+    if os.name != "posix":
+        # Windows no aplica los bits SUID/SGID de chmod: solo se cubre en POSIX.
+        return
     assert len(suid_findings) == 1
     assert suid_findings[0].rule_id == "A360-HOST-SUID-FILE"
     assert suid_findings[0].site == "site1"

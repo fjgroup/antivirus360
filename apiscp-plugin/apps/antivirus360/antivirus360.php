@@ -562,4 +562,28 @@ class Page extends Page_Container
         $this->remember('a360_db_apply', \cmd('antivirus360_db_apply', $digest));
         return $this->finish();
     }
+
+    /**
+     * Reinicia los servicios de Antivirus360 (solo administrador).
+     */
+    public function restart()
+    {
+        if (!$this->requireAdmin()) {
+            return $this->finish();
+        }
+        $this->remember('a360_restart', \cmd('antivirus360_restart'));
+        return $this->finish();
+    }
+
+    /**
+     * Actualiza Antivirus360 desde GitHub y reinstala (solo administrador).
+     */
+    public function update()
+    {
+        if (!$this->requireAdmin()) {
+            return $this->finish();
+        }
+        $this->remember('a360_update', \cmd('antivirus360_update'));
+        return $this->finish();
+    }
 }

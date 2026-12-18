@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import os
+import shlex
 import signal
 import socket
 import stat
@@ -154,6 +155,9 @@ class DaemonConfig:
     rules_feed_clamav: str = ""
     rules_feed_key: str = ""
     rules_feed_dest: Path = Path("/etc/antivirus360/rules")
+    # Actualización y reinicio desde el panel (solo administrador).
+    update_repo: Path = Path("/root/a360")
+    update_branch: str = "main"
     clamav_db_dir: Path | None = Path("/var/lib/clamav")
     # Trabajos asíncronos en memoria (escaneos largos con progreso).
     max_jobs: int = 64
@@ -721,6 +725,12 @@ class Daemon:
                 "ok": True,
                 "data": {"update": update, "capabilities": caps},
             }
+        if command in {"restart", "update"}:
+            if not self._is_panel_caller(peer_uid, auth_scope):
+                return {"ok": False, "error": "no autorizado"}
+            if command == "restart":
+                return self._schedule_restart()
+            return self._schedule_update()
         if command == "waf_rules":
             if not self._is_panel_caller(peer_uid, auth_scope):
                 return {"ok": False, "error": "no autorizado"}
@@ -1360,17 +1370,66 @@ class Daemon:
             "uninstall",
             "--yes",
         ]
+        return self._schedule_unit(command, "la desinstalación")
+
+    def _schedule_restart(self) -> dict[str, Any]:
+        """Reinicia los servicios fuera del cgroup del daemon (sobrevive al reinicio)."""
+        command = [
+            "systemd-run",
+            "--on-active=3",
+            "--collect",
+            "--unit=antivirus360-restart",
+            "--description=Antivirus360 restart",
+            "/usr/bin/systemctl",
+            "try-restart",
+            "antivirus360d",
+            "antivirus360-webshield",
+        ]
+        return self._schedule_unit(command, "el reinicio")
+
+    def _schedule_update(self) -> dict[str, Any]:
+        """Actualiza desde git y reinstala fuera del cgroup del daemon."""
+        install = Path(self.config.update_repo) / "deploy" / "install.sh"
+        if not install.is_file():
+            return {
+                "ok": False,
+                "error": f"no se encontró {install}; configura update_repo",
+            }
+        script = (
+            f"cd {shlex.quote(str(self.config.update_repo))} && "
+            f"git fetch origin && "
+            f"git pull --ff-only origin {shlex.quote(self.config.update_branch)} && "
+            f"bash {shlex.quote(str(install))}"
+        )
+        command = [
+            "systemd-run",
+            "--on-active=3",
+            "--collect",
+            "--unit=antivirus360-update",
+            "--description=Antivirus360 update",
+            "/bin/bash",
+            "-lc",
+            script,
+        ]
+        result = self._schedule_unit(command, "la actualización")
+        if result["ok"]:
+            result["data"]["log"] = "journalctl -u antivirus360-update"
+        return result
+
+    @staticmethod
+    def _schedule_unit(command: list[str], what: str) -> dict[str, Any]:
+        """Lanza un `systemd-run` transitorio y traduce sus errores."""
         try:
             proc = subprocess.run(
                 command, capture_output=True, text=True, timeout=15, check=False
             )
         except (OSError, subprocess.SubprocessError) as exc:
-            return {"ok": False, "error": f"no se pudo programar la desinstalación: {exc}"}
+            return {"ok": False, "error": f"no se pudo programar {what}: {exc}"}
         if proc.returncode != 0:
             detail = (proc.stderr or proc.stdout or "").strip()
             return {
                 "ok": False,
-                "error": f"no se pudo programar la desinstalación: {detail or proc.returncode}",
+                "error": f"no se pudo programar {what}: {detail or proc.returncode}",
             }
         return {"ok": True, "data": {"scheduled": True}}
 

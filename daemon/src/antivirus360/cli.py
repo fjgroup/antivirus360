@@ -219,6 +219,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="directorio de instalación del feed",
     )
     daemon_run.add_argument(
+        "--update-repo",
+        type=Path,
+        default=Path("/root/a360"),
+        help="checkout git desde el que el panel actualiza e reinstala",
+    )
+    daemon_run.add_argument(
+        "--update-branch", default="main", help="rama que descarga la actualización"
+    )
+    daemon_run.add_argument(
         "--secret-file",
         type=Path,
         default=Path("/etc/antivirus360/panel.secret"),
@@ -1119,6 +1128,8 @@ def _run_daemon(args: argparse.Namespace) -> int:
         rules_feed_clamav=args.rules_feed_clamav,
         rules_feed_key=args.rules_feed_key,
         rules_feed_dest=args.rules_feed_dest,
+        update_repo=args.update_repo,
+        update_branch=args.update_branch,
     )
     try:
         run_daemon(daemon_config, scanner)

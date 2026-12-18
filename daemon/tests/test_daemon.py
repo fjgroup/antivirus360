@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 
 import pytest
@@ -236,6 +237,84 @@ def test_uninstall_denied_even_for_panel_user(tmp_path: Path, monkeypatch) -> No
     try:
         response = daemon.dispatch({"cmd": "uninstall"}, peer_uid=12345)
         assert response == {"ok": False, "error": "no autorizado"}
+    finally:
+        daemon.state.close()
+
+
+def test_restart_and_update_require_panel_or_root(tmp_path: Path) -> None:
+    daemon = _daemon(tmp_path)
+    try:
+        for command in ("restart", "update"):
+            response = daemon.dispatch({"cmd": command}, peer_uid=1000)
+            assert response == {"ok": False, "error": "no autorizado"}
+    finally:
+        daemon.state.close()
+
+
+def test_restart_schedules_systemd_run(tmp_path: Path, monkeypatch) -> None:
+    calls = []
+
+    class Proc:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return Proc()
+
+    monkeypatch.setattr("antivirus360.daemon.server.subprocess.run", fake_run)
+    daemon = _daemon(tmp_path)
+    try:
+        response = daemon.dispatch({"cmd": "restart"}, peer_uid=0)
+        assert response["ok"], response
+        assert calls and calls[0][0] == "systemd-run"
+        assert "antivirus360d" in calls[0]
+        assert "antivirus360-webshield" in calls[0]
+    finally:
+        daemon.state.close()
+
+
+def test_update_schedules_git_pull_and_install(tmp_path: Path, monkeypatch) -> None:
+    repo = tmp_path / "repo"
+    (repo / "deploy").mkdir(parents=True)
+    (repo / "deploy" / "install.sh").write_text("#!/bin/bash\n", encoding="utf-8")
+    calls = []
+
+    class Proc:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return Proc()
+
+    monkeypatch.setattr("antivirus360.daemon.server.subprocess.run", fake_run)
+    daemon = _daemon(tmp_path)
+    daemon.config.update_repo = repo
+    try:
+        response = daemon.dispatch({"cmd": "update"}, peer_uid=0)
+        assert response["ok"], response
+        assert calls and calls[0][0] == "systemd-run"
+        script = calls[0][-1]
+        assert "git pull --ff-only origin main" in script
+        assert str(repo / "deploy" / "install.sh") in script
+        assert response["data"]["log"] == "journalctl -u antivirus360-update"
+    finally:
+        daemon.state.close()
+
+
+def test_update_rejects_missing_repo(tmp_path: Path, monkeypatch) -> None:
+    daemon = _daemon(tmp_path)
+    monkeypatch.setattr(
+        "antivirus360.daemon.server.subprocess.run",
+        lambda command, **kwargs: (_ for _ in ()).throw(AssertionError("no debe ejecutar")),
+    )
+    try:
+        response = daemon.dispatch({"cmd": "update"}, peer_uid=0)
+        assert not response["ok"]
+        assert "no se encontró" in response["error"]
     finally:
         daemon.state.close()
 
@@ -843,6 +922,7 @@ def test_cms_verify_discovers_addon_docroot(tmp_path: Path) -> None:
         daemon.state.close()
 
 
+@pytest.mark.skipif(os.name != "posix", reason="sockets UNIX de asyncio no existen en Windows")
 def test_daemon_runs_blocking_commands_concurrently_without_global_lock(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -1022,6 +1102,7 @@ def test_daemon_overflow_recovery_scans_missed_file(tmp_path: Path) -> None:
         daemon.state.close()
 
 
+@pytest.mark.skipif(os.name != "posix", reason="sockets UNIX de asyncio no existen en Windows")
 def test_daemon_waf_loop_ingests_events(tmp_path: Path, monkeypatch) -> None:
     import asyncio
     import json as json_mod

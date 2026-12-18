@@ -12,6 +12,8 @@ Route::post('cms-verify', 'Page@cmsVerify');
 Route::post('db-scan', 'Page@dbScan');
 Route::post('db-apply', 'Page@dbApply');
 Route::post('host-audit', 'Page@hostAudit');
+Route::post('restart', 'Page@restart');
+Route::post('update', 'Page@update');
 Route::post('waf-rule', 'Page@wafRule');
 Route::post('fortify', 'Page@fortify');
 Route::post('restore', 'Page@restore');
