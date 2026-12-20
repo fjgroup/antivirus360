@@ -99,6 +99,8 @@ class ShieldConfig:
     rate_window: float = 60.0
     cookie_secure: bool = False
     trust_proxy: bool = False
+    # Solo confiar en CF-Connecting-IP si el proxy frontal es explícitamente Cloudflare.
+    trust_cf_header: bool = False
     # Solo se confían las cabeceras reenviadas si el par TCP está en estas redes.
     trusted_proxies: tuple[str, ...] = ("127.0.0.1", "::1")
     # Listas de reputación (FireHOL, export de CrowdSec...): IPs/CIDR, una por
@@ -224,11 +226,12 @@ def is_suspicious_path(target: str, protected_paths: tuple[str, ...]) -> bool:
 
 
 class RateLimiter:
-    """Ventana deslizante en memoria por IP; suficiente para un proxy local."""
+    """Ventana deslizante en memoria por IP con límite de entradas."""
 
-    def __init__(self, limit: int, window: float) -> None:
+    def __init__(self, limit: int, window: float, max_entries: int = 50_000) -> None:
         self.limit = limit
         self.window = window
+        self.max_entries = max(1, max_entries)
         self._hits: dict[str, deque[float]] = {}
         self._lock = threading.Lock()
         self._last_sweep = 0.0
@@ -249,12 +252,48 @@ class RateLimiter:
             if current - self._last_sweep > self.window:
                 self._sweep(current)
                 self._last_sweep = current
+            if ip not in self._hits and len(self._hits) >= self.max_entries:
+                self._sweep(current)
+                if len(self._hits) >= self.max_entries:
+                    oldest_ip = min(
+                        self._hits,
+                        key=lambda key: self._hits[key][-1] if self._hits[key] else 0.0,
+                    )
+                    del self._hits[oldest_ip]
             bucket = self._hits.setdefault(ip, deque())
             while bucket and current - bucket[0] > self.window:
                 bucket.popleft()
             if len(bucket) >= self.limit:
                 return False
             bucket.append(current)
+            return True
+
+
+class _ChallengeReplayCache:
+    """Caché acotada de nonces PoW ya canjeados para impedir reutilización."""
+
+    def __init__(self, max_entries: int = 50_000) -> None:
+        self.max_entries = max(1, max_entries)
+        self._used: dict[str, float] = {}
+        self._lock = threading.Lock()
+
+    def _sweep(self, now: float) -> None:
+        expired = [nonce for nonce, exp in self._used.items() if exp <= now]
+        for nonce in expired:
+            del self._used[nonce]
+
+    def claim(self, nonce: str, *, ttl: int, now: float | None = None) -> bool:
+        current = now if now is not None else time.time()
+        with self._lock:
+            if len(self._used) >= self.max_entries:
+                self._sweep(current)
+                if len(self._used) >= self.max_entries:
+                    oldest = min(self._used, key=lambda key: self._used[key])
+                    del self._used[oldest]
+            existing = self._used.get(nonce)
+            if existing is not None and existing > current:
+                return False
+            self._used[nonce] = current + ttl + 30
             return True
 
 
@@ -268,9 +307,9 @@ def challenge_page(
 ) -> str:
     """HTML ligero con el desafío SHA-256 resuelto en JavaScript."""
     next_attr = _html_escape(next_target)
-    challenge_js = json.dumps(challenge)
-    nonce_js = json.dumps(pow_nonce if pow_nonce is not None else challenge)
-    verify_js = json.dumps(verify_path)
+    challenge_js = json.dumps(challenge).replace("</", "<\\/")
+    nonce_js = json.dumps(pow_nonce if pow_nonce is not None else challenge).replace("</", "<\\/")
+    verify_js = json.dumps(verify_path).replace("</", "<\\/")
     return f"""<!doctype html>
 <html lang="es">
 <head>
@@ -382,6 +421,7 @@ def _html_escape(value: str) -> str:
     return (
         value.replace("&", "&amp;")
         .replace('"', "&quot;")
+        .replace("'", "&#x27;")
         .replace("<", "&lt;")
         .replace(">", "&gt;")
     )
@@ -536,6 +576,7 @@ class ShieldProxy:
         self.config = config
         self.limiter = RateLimiter(config.rate_limit, config.rate_window)
         self.reputation = ReputationList(config.reputation_files)
+        self._used_nonces = _ChallengeReplayCache()
         handler = self._make_handler()
         self.server = BoundedThreadingHTTPServer(
             (config.listen_host, config.listen_port), handler, config.max_connections
@@ -624,9 +665,10 @@ class ShieldProxy:
                 peer = self._valid_ip(str(self.client_address[0])) or str(self.client_address[0])
                 if not (config.trust_proxy and self._trusted_proxy(peer)):
                     return peer
-                cf_ip = self._valid_ip(self.headers.get("CF-Connecting-IP", ""))
-                if cf_ip:
-                    return cf_ip
+                if config.trust_cf_header:
+                    cf_ip = self._valid_ip(self.headers.get("CF-Connecting-IP", ""))
+                    if cf_ip:
+                        return cf_ip
                 xff = self.headers.get("X-Forwarded-For", "")
                 if xff:
                     last_valid: str | None = None
@@ -654,22 +696,45 @@ class ShieldProxy:
                     jar[name.strip()] = value.strip()
                 return jar
 
-            def _read_body(self) -> bytes | None:
-                """Lee el cuerpo respetando max_body_size; None si excede el límite."""
+            def _read_body(self) -> bytes | int | None:
+                """Lee el cuerpo respetando max_body_size.
+
+                Devuelve ``bytes`` si es válido, ``None`` si excede el límite (413)
+                o ``400`` ante framing ambiguo/malformado (prevención de request smuggling).
+                """
                 limit = shield.config.max_body_size
-                if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
+                te_headers = self.headers.get_all("Transfer-Encoding") or []
+                cl_headers = self.headers.get_all("Content-Length") or []
+                has_te = bool(te_headers)
+                has_cl = bool(cl_headers)
+                if has_te and has_cl:
+                    return 400
+                if len(cl_headers) > 1 and len({v.strip() for v in cl_headers}) > 1:
+                    return 400
+                if has_te:
+                    te_value = ",".join(te_headers).lower()
+                    if "chunked" not in te_value or len(te_headers) > 1 or "," in te_value:
+                        return 400
                     chunks: list[bytes] = []
                     total = 0
+                    chunk_count = 0
+                    max_chunks = 4096
                     while True:
-                        line = self.rfile.readline(65536).strip()
+                        chunk_count += 1
+                        if chunk_count > max_chunks:
+                            return 400
+                        raw_line = self.rfile.readline(65536)
+                        if not raw_line:
+                            return 400
+                        line = raw_line.strip()
                         if not line:
-                            break
+                            return 400
                         try:
                             size = int(line.split(b";", 1)[0], 16)
                         except ValueError:
-                            return b""
+                            return 400
                         if size < 0:
-                            return b""
+                            return 400
                         if size == 0:
                             while True:  # descarta trailers
                                 trailer = self.rfile.readline(65536)
@@ -679,22 +744,29 @@ class ShieldProxy:
                         total += size
                         if total > limit:
                             return None
-                        chunks.append(self.rfile.read(size))
-                        self.rfile.read(2)  # CRLF del fragmento
+                        data = self.rfile.read(size)
+                        if len(data) != size:
+                            return 400
+                        chunks.append(data)
+                        crlf = self.rfile.read(2)
+                        if crlf != b"\r\n":
+                            return 400
                     return b"".join(chunks)
-                length = self.headers.get("Content-Length")
-                if length:
-                    try:
-                        size = int(length)
-                    except ValueError:
-                        return b""
+                if has_cl:
+                    length = cl_headers[0].strip()
+                    if not length.isdigit():
+                        return 400
+                    size = int(length)
                     if size < 0:
-                        return b""
+                        return 400
                     if size > limit:
                         if size - limit <= 65536:
                             self.rfile.read(size)
                         return None
-                    return self.rfile.read(size)
+                    data = self.rfile.read(size)
+                    if len(data) != size:
+                        return 400
+                    return data
                 return b""
 
             def _respond(self, status: int, body: bytes, headers: list[tuple[str, str]] | None = None) -> None:
@@ -754,6 +826,18 @@ class ShieldProxy:
                     self._verify(ip, parsed.query)
                     return
                 body = self._read_body()
+                if body == 400:
+                    self.close_connection = True
+                    self._respond(
+                        400,
+                        b"WebShield: peticion malformada.",
+                        [
+                            ("Content-Type", "text/plain; charset=utf-8"),
+                            ("Cache-Control", "no-store"),
+                            ("Connection", "close"),
+                        ],
+                    )
+                    return
                 if body is None:
                     self.close_connection = True
                     self._respond(
@@ -827,6 +911,13 @@ class ShieldProxy:
                     self._respond(
                         403,
                         b"Desafio sin resolver. Recarga la pagina.",
+                        [("Content-Type", "text/plain; charset=utf-8"), ("Cache-Control", "no-store")],
+                    )
+                    return
+                if not shield._used_nonces.claim(nonce, ttl=config.challenge_ttl):
+                    self._respond(
+                        403,
+                        b"Desafio ya utilizado. Recarga la pagina.",
                         [("Content-Type", "text/plain; charset=utf-8"), ("Cache-Control", "no-store")],
                     )
                     return
@@ -948,13 +1039,30 @@ def parse_host_port(value: str, *, default_port: int) -> tuple[str, int]:
     if not text:
         raise ShieldError("dirección vacía")
     if text.startswith("["):
-        host, _, rest = text[1:].partition("]")
-        port = int(rest[1:]) if rest.startswith(":") else default_port
-        return host, port
-    if ":" in text:
+        host, sep, rest = text[1:].partition("]")
+        if not sep or not host:
+            raise ShieldError("dirección IPv6 inválida")
+        if rest.startswith(":"):
+            port_text = rest[1:]
+            if not port_text.isdigit():
+                raise ShieldError("puerto inválido")
+            port = int(port_text)
+        elif rest:
+            raise ShieldError("dirección IPv6 inválida")
+        else:
+            port = default_port
+    elif ":" in text:
         host, _, port_text = text.rpartition(":")
-        return host or "127.0.0.1", int(port_text)
-    return text, default_port
+        if not port_text.isdigit():
+            raise ShieldError("puerto inválido")
+        host = host or "127.0.0.1"
+        port = int(port_text)
+    else:
+        host = text
+        port = default_port
+    if port < 1 or port > 65535:
+        raise ShieldError("el puerto debe estar entre 1 y 65535")
+    return host, port
 
 
 def run_proxy(config: ShieldConfig) -> None:

@@ -11,8 +11,8 @@ from .debounce import DebounceQueue
 from .fanotify import FanotifySource
 
 INTERESTING_SUFFIXES = {
-    ".php", ".php3", ".php4", ".php5", ".php7", ".php8",
-    ".phtml", ".phar", ".inc", ".module",
+    ".php", ".php2", ".php3", ".php4", ".php5", ".php6", ".php7", ".php8",
+    ".phtml", ".pht", ".phpt", ".phps", ".phar", ".inc", ".module", ".suspected",
     ".js", ".html", ".htm", ".svg",
     # Un archivo de imagen puede llevar PHP incrustado (php_disguised).
     ".jpg", ".jpeg", ".png", ".gif", ".webp", ".ico", ".bmp",

@@ -20,7 +20,10 @@ DEFAULT_TOKENS_DIR = Path("/etc/antivirus360/tokens")
 MAX_SKEW = 300
 
 _SITE_NAME_RE = re.compile(r"^site\d+$")
-_KEY_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]+$")
+_KEY_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+_SIG_RE = re.compile(r"^[0-9a-f]{64}$")
+MAX_NONCE_LEN = 128
+MAX_REPLAY_ENTRIES = 100_000
 
 
 class EnvelopeError(ValueError):
@@ -48,8 +51,17 @@ def secret_path(path: str | Path | None = None) -> Path:
 
 
 def load_secret(path: str | Path | None = None) -> str | None:
+    target = secret_path(path)
     try:
-        value = secret_path(path).read_text(encoding="utf-8").strip()
+        if target.is_symlink():
+            return None
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(target, flags)
+        try:
+            with os.fdopen(fd, "r", encoding="utf-8") as handle:
+                value = handle.read(4096).strip()
+        except Exception:
+            raise
     except OSError:
         return None
     return value or None
@@ -85,13 +97,14 @@ def sign_envelope(
 
 
 class ReplayCache:
-    """Nonces recientes con expiración amortizada O(1).
+    """Nonces recientes con expiración amortizada O(1) y cota de memoria.
 
     ``_order`` guarda los nonces por orden de llegada para purgar solo los
     caducados del frente, sin reconstruir el diccionario en cada petición.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, max_entries: int = MAX_REPLAY_ENTRIES) -> None:
+        self._max_entries = max(1, max_entries)
         self._seen: dict[str, float] = {}
         self._order: deque[tuple[float, str]] = deque()
 
@@ -102,6 +115,8 @@ class ReplayCache:
             if self._seen.get(expired) == timestamp:
                 del self._seen[expired]
         if nonce in self._seen:
+            return False
+        if len(self._seen) >= self._max_entries:
             return False
         self._seen[nonce] = now
         self._order.append((now, nonce))
@@ -120,8 +135,9 @@ def _validate_envelope_fields(raw: dict[str, Any]) -> tuple[str, int, str, str, 
         or not q
         or not isinstance(nonce, str)
         or not nonce
+        or len(nonce) > MAX_NONCE_LEN
         or not isinstance(sig, str)
-        or not sig
+        or not _SIG_RE.fullmatch(sig)
         or isinstance(ts, bool)
         or not isinstance(ts, int)
     ):
@@ -291,14 +307,18 @@ def issue_site_token(site: str, tokens_dir: Path | None = None) -> tuple[str, Pa
     directory = Path(tokens_dir) if tokens_dir is not None else DEFAULT_TOKENS_DIR
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / f"{site}.token"
-    tmp = directory / f".{site}.token.tmp.{os.getpid()}"
+    tmp = directory / f".{site}.token.tmp.{os.getpid()}.{secrets.token_hex(8)}"
     secret = secrets.token_hex(32)
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(tmp, flags, 0o600)
     try:
-        os.write(fd, (secret + "\n").encode("ascii"))
-    finally:
-        os.close(fd)
-    os.replace(tmp, target)
+        with os.fdopen(fd, "w", encoding="ascii") as handle:
+            handle.write(secret + "\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, target)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
     return secret, target
 
 

@@ -89,7 +89,7 @@ def compare_corpus(
             ("infectado", infected, True),
             ("limpio", clean, False),
         ):
-            for path in sorted(p for p in directory.rglob("*") if p.is_file()):
+            for path in sorted(p for p in directory.rglob("*") if not p.is_symlink() and p.is_file()):
                 decision = scanner.scan_file(path)
                 our_hit = bool(decision.findings)
                 clam_hit, clam_detail = _clamav_scan(path, clamscan, timeout)
@@ -199,14 +199,22 @@ def compare_paths(
 
 def _iter_files(root: Path, config: ScannerConfig) -> Iterator[Path]:
     file_filter = FileFilter(config.max_file_size)
+    if root.is_symlink():
+        return
     if root.is_file():
         yield root
         return
     excluded = {name.lower() for name in config.excluded_dirs}
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [name for name in dirnames if name.lower() not in excluded]
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = [
+            name
+            for name in dirnames
+            if name.lower() not in excluded and not (Path(dirpath) / name).is_symlink()
+        ]
         for name in filenames:
             path = Path(dirpath) / name
+            if path.is_symlink():
+                continue
             if file_filter.decide(path).scan:
                 yield path
 
@@ -307,13 +315,26 @@ def _score(metrics: Metrics, really_infected: bool, detected: bool) -> None:
         metrics.tn += 1
 
 
+def _parse_clamav_found(output: str) -> list[tuple[str, str]]:
+    """Extrae pares ``(ruta, línea)`` solo de líneas reales de detección de ClamAV."""
+    hits: list[tuple[str, str]] = []
+    for raw in output.splitlines():
+        line = raw.strip()
+        if not line.endswith(" FOUND"):
+            continue
+        location, sep, _detail = line.rpartition(": ")
+        if sep:
+            hits.append((location.strip(), line))
+    return hits
+
+
 def _clamav_scan(path: Path, clamscan: str, timeout: float) -> tuple[bool, str]:
     args = [clamscan, "--no-summary", "--stdout"]
     # clamd no puede leer rutas bajo directorios privados (p. ej. /var/lib/antivirus360):
     # con --stream el cliente envía el contenido por el socket.
     if Path(clamscan).name.startswith("clamdscan"):
         args.append("--stream")
-    args.append(str(path))
+    args.extend(["--", str(path)])
     try:
         process = subprocess.run(
             args,
@@ -323,9 +344,10 @@ def _clamav_scan(path: Path, clamscan: str, timeout: float) -> tuple[bool, str]:
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return False, f"ClamAV no disponible: {exc}"
-    output = (process.stdout or "") + (process.stderr or "")
-    detected = process.returncode == 1 or "FOUND" in output
-    detail = next((line.strip() for line in output.splitlines() if "FOUND" in line), "")
+    output = (process.stdout or "") + "\n" + (process.stderr or "")
+    hits = _parse_clamav_found(output)
+    detected = process.returncode == 1 or bool(hits)
+    detail = hits[0][1] if hits else ""
     return detected, detail
 
 
@@ -347,6 +369,7 @@ def _clamav_scan_many(
         args = [clamscan, "--no-summary", "--stdout"]
         if stream:
             args.append("--stream")
+        args.append("--")
         args.extend(str(path) for path in chunk)
         try:
             process = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
@@ -354,12 +377,8 @@ def _clamav_scan_many(
             for path in chunk:
                 results[str(path)] = (False, f"ClamAV no disponible: {exc}")
             continue
-        output = (process.stdout or "") + (process.stderr or "")
-        for line in output.splitlines():
-            if "FOUND" not in line:
-                continue
-            location, _, _detail = line.partition(": ")
-            key = location.strip()
+        output = (process.stdout or "") + "\n" + (process.stderr or "")
+        for key, line in _parse_clamav_found(output):
             if key in results:
-                results[key] = (True, line.strip())
+                results[key] = (True, line)
     return results

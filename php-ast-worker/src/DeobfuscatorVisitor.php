@@ -157,13 +157,11 @@ final class DeobfuscatorVisitor extends NodeVisitorAbstract
             case 'gzuncompress':
             case 'gzdecode':
                 if (count($values) >= 1 && is_string($values[0]) && strlen($values[0]) <= self::MAX_INPUT) {
-                    $out = @gzinflate($values[0], self::MAX_STRING);
-                    if (!is_string($out) && $name === 'gzuncompress') {
-                        $out = @gzuncompress($values[0], self::MAX_STRING);
-                    }
-                    if (!is_string($out) && $name === 'gzdecode') {
-                        $out = @gzdecode($values[0], self::MAX_STRING);
-                    }
+                    $out = match ($name) {
+                        'gzinflate' => @gzinflate($values[0], self::MAX_STRING),
+                        'gzuncompress' => @gzuncompress($values[0], self::MAX_STRING),
+                        'gzdecode' => @gzdecode($values[0], self::MAX_STRING),
+                    };
                     if (is_string($out)) {
                         return $out;
                     }

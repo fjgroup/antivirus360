@@ -201,10 +201,12 @@ class Page extends Page_Container
         $toRaw = (string) ($_GET['to'] ?? '');
         $from = null;
         $to = null;
-        if ($fromRaw !== '' && ($ts = strtotime($fromRaw . ' 00:00:00')) !== false) {
+        if ($fromRaw !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $fromRaw) === 1
+            && ($ts = strtotime($fromRaw . ' 00:00:00')) !== false) {
             $from = $ts;
         }
-        if ($toRaw !== '' && ($ts = strtotime($toRaw . ' 23:59:59')) !== false) {
+        if ($toRaw !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $toRaw) === 1
+            && ($ts = strtotime($toRaw . ' 23:59:59')) !== false) {
             $to = $ts;
         }
         $runs = array_values(array_filter($runs, static function ($run) use ($from, $to) {

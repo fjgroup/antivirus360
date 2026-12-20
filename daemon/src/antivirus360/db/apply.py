@@ -117,7 +117,10 @@ def restore_snapshot_from_source(vault: Vault, incident_id: str) -> dict[str, An
 
     if not PYMYSQL_AVAILABLE:
         raise VaultError("pymysql no está instalado")
-    source_path = Path(source).resolve()
+    source_raw = Path(source)
+    if source_raw.is_symlink():
+        raise VaultError("ruta de configuración de BD insegura (symlink)")
+    source_path = source_raw.resolve()
     credentials = discover_databases(source_path.parent)
     credential = next(
         (item for item in credentials if Path(item.source).resolve() == source_path), None

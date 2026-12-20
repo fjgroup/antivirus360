@@ -21,11 +21,11 @@ TOKENS_DIR="$SECRET_DIR/tokens"
 NOTIFY_FILE="$SECRET_DIR/notify.json"
 install -d -m 0700 "$SECRET_DIR" "$TOKENS_DIR"
 if [ ! -s "$SECRET_FILE" ]; then
-  python3 -c 'import secrets; print(secrets.token_hex(32))' > "$SECRET_FILE"
+  ( umask 077; python3 -c 'import secrets; print(secrets.token_hex(32))' > "$SECRET_FILE" )
   chmod 0600 "$SECRET_FILE"
 fi
 if [ ! -s "$PANEL_TOKEN_FILE" ]; then
-  python3 -c 'import secrets; print(secrets.token_hex(32))' > "$PANEL_TOKEN_FILE"
+  ( umask 077; python3 -c 'import secrets; print(secrets.token_hex(32))' > "$PANEL_TOKEN_FILE" )
   chmod 0600 "$PANEL_TOKEN_FILE"
 fi
 # Correo del administrador para avisos (si se indicó en install.sh o por entorno).
@@ -51,7 +51,7 @@ fi
 # Secreto del proxy opcional WebShield Nivel B (solo si se activa).
 SHIELD_SECRET="$SECRET_DIR/shield.secret"
 if [ ! -s "$SHIELD_SECRET" ]; then
-  python3 -c 'import secrets; print(secrets.token_hex(32))' > "$SHIELD_SECRET"
+  ( umask 077; python3 -c 'import secrets; print(secrets.token_hex(32))' > "$SHIELD_SECRET" )
   chmod 0600 "$SHIELD_SECRET"
 fi
 
@@ -201,10 +201,13 @@ if [ -f "$SNUFFLE_SRC" ] && [ "$SNUFFLE_READY" -eq 1 ]; then
   if ! printf '%s' "$SP_KEY" | grep -Eq '^[0-9a-fA-F]{64}$'; then
     SP_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
   fi
-  {
-    printf 'sp.global.secret_key("%s");\n' "$SP_KEY"
-    sed '/^# sp\.global\.secret_key("CAMBIAR_POR_32_BYTES_ALEATORIOS");/d' "$SNUFFLE_SRC"
-  } > "$SNUFFLE_FILE"
+  (
+    umask 077
+    {
+      printf 'sp.global.secret_key("%s");\n' "$SP_KEY"
+      sed '/^# sp\.global\.secret_key("CAMBIAR_POR_32_BYTES_ALEATORIOS");/d' "$SNUFFLE_SRC"
+    } > "$SNUFFLE_FILE"
+  )
   chmod 0600 "$SNUFFLE_FILE"
   echo "Snuffleupagus: reglas en $SNUFFLE_FILE; añade sp.configuration_file=$SNUFFLE_FILE al php.ini."
 else

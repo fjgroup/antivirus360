@@ -22,6 +22,7 @@ from .paths import resolve_within
 DEFAULT_VAULT = Path("/var/lib/antivirus360/vault")
 _INCIDENT_ID_RE = re.compile(r"^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$")
 _SAFE_SITE_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+MAX_RESTORE_BYTES = 64 * 1024 * 1024
 
 
 class VaultError(RuntimeError):
@@ -183,7 +184,13 @@ class Vault:
             if not site_dir.is_dir() or site_dir.is_symlink():
                 continue
             candidate = site_dir / incident_id
-            if candidate.is_dir() and not candidate.is_symlink() and (candidate / "metadata.json").is_file():
+            metadata_file = candidate / "metadata.json"
+            if (
+                candidate.is_dir()
+                and not candidate.is_symlink()
+                and metadata_file.is_file()
+                and not metadata_file.is_symlink()
+            ):
                 directory = candidate
                 break
         if directory is None:
@@ -240,8 +247,21 @@ class Vault:
 
     def read_original(self, incident_id: str) -> bytes:
         entry = self.load(incident_id)
-        with gzip.open(entry.directory / "original.bak.gz", "rb") as handle:
-            return handle.read()
+        bak_path = entry.directory / "original.bak.gz"
+        if bak_path.is_symlink():
+            raise VaultError("snapshot inseguro: enlace simbólico detectado")
+        chunks: list[bytes] = []
+        total = 0
+        with gzip.open(bak_path, "rb") as handle:
+            while True:
+                chunk = handle.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_RESTORE_BYTES:
+                    raise VaultError("snapshot excede el tamaño máximo restaurable")
+                chunks.append(chunk)
+        return b"".join(chunks)
 
     def restore(self, incident_id: str, expected_path: str | Path | None = None) -> Path:
         entry = self.load(incident_id)
@@ -259,7 +279,7 @@ class Vault:
         atomic_write(
             target,
             original,
-            mode=int(metadata.get("mode", 0o644)),
+            mode=int(metadata.get("mode", 0o644)) & 0o0777,
             uid=metadata.get("uid"),
             gid=metadata.get("gid"),
             safe_root=self.safe_root,
@@ -360,12 +380,21 @@ class Vault:
 
 def apply_ranges(data: bytes, ranges: list[dict[str, Any]]) -> bytes:
     """Remove inclusive byte ranges [start, end] from data."""
-    out = data
-    for byte_range in sorted(ranges, key=lambda item: int(item["start"]), reverse=True):
+    normalized: list[tuple[int, int]] = []
+    for byte_range in ranges:
         start = int(byte_range["start"])
         end = int(byte_range["end"])
-        if start < 0 or end < start or end >= len(out):
-            raise VaultError(f"rango inválido: [{start}, {end}] sobre {len(out)} bytes")
+        if start < 0 or end < start or end >= len(data):
+            raise VaultError(f"rango inválido: [{start}, {end}] sobre {len(data)} bytes")
+        normalized.append((start, end))
+    normalized.sort(key=lambda item: item[0])
+    for idx in range(1, len(normalized)):
+        if normalized[idx][0] <= normalized[idx - 1][1]:
+            raise VaultError(
+                f"rangos solapados detectados: {normalized[idx - 1]} y {normalized[idx]}"
+            )
+    out = data
+    for start, end in reversed(normalized):
         out = out[:start] + out[end + 1 :]
     return out
 
@@ -402,14 +431,15 @@ def apply_removal(
     atomic_write(
         target,
         proposed,
-        mode=stat.st_mode & 0o7777,
+        mode=stat.st_mode & 0o0777,
         uid=stat.st_uid,
         gid=stat.st_gid,
         safe_root=vault.safe_root,
     )
     # mtime changes so OPcache (validate_timestamps=On) picks the new content up.
     try:
-        os.utime(target, None)
+        if not target.is_symlink():
+            os.utime(target, None)
     except OSError:
         pass
     return vault.mark_applied(entry.incident_id, hashlib.sha256(proposed).hexdigest())

@@ -376,7 +376,13 @@ class Antivirus360_Module extends Module_Skeleton
      */
     public function comparison_rows(string $runId): array|false
     {
-        return $runId === '' ? [] : $this->daemon('comparison_rows', ['run_id' => $runId]);
+        if ($runId === '') {
+            return [];
+        }
+        if (preg_match('/^[A-Za-z0-9._-]{1,128}$/', $runId) !== 1) {
+            return error('identificador de ejecución inválido');
+        }
+        return $this->daemon('comparison_rows', ['run_id' => $runId]);
     }
 
     /**
@@ -437,7 +443,11 @@ class Antivirus360_Module extends Module_Skeleton
             if (preg_match('#^/var/www/[A-Za-z0-9_.-]+$#', $docroot) !== 1) {
                 return error('ruta de fortificación inválida');
             }
-            $candidate = $www . '/' . basename($docroot);
+            $baseName = basename($docroot);
+            if ($baseName === '.' || $baseName === '..') {
+                return error('ruta de fortificación inválida');
+            }
+            $candidate = $www . '/' . $baseName;
             if (!is_dir($candidate) || is_link($candidate)) {
                 return error('la carpeta indicada no existe');
             }

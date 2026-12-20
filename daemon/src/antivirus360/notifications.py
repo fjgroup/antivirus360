@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 DEFAULT_NOTIFY_FILE = Path("/etc/antivirus360/notify.json")
-EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+EMAIL_RE = re.compile(r"\A[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+\Z")
 SENDMAIL_PATHS = ("/usr/sbin/sendmail", "/usr/lib/sendmail")
 
 
@@ -30,12 +30,20 @@ class NotifyConfig:
 
 
 def is_valid_email(value: str) -> bool:
-    return bool(EMAIL_RE.match(value.strip()))
+    if any(ch in value for ch in ("\r", "\n", "\x00")):
+        return False
+    candidate = value.strip()
+    if not candidate or len(candidate) > 254:
+        return False
+    return bool(EMAIL_RE.fullmatch(candidate))
 
 
 def load_notify_config(path: str | Path = DEFAULT_NOTIFY_FILE) -> NotifyConfig:
+    target = Path(path)
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        if target.is_symlink():
+            return NotifyConfig()
+        data = json.loads(target.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
         return NotifyConfig()
     if not isinstance(data, dict):
@@ -48,6 +56,8 @@ def load_notify_config(path: str | Path = DEFAULT_NOTIFY_FILE) -> NotifyConfig:
 
 def save_notify_config(config: NotifyConfig, path: str | Path = DEFAULT_NOTIFY_FILE) -> Path:
     target = Path(path)
+    if target.is_symlink():
+        raise ValueError(f"no se permite sobrescribir un enlace simbólico: {target}")
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(target.parent, 0o700)

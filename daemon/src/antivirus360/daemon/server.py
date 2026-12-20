@@ -76,6 +76,10 @@ WAF_RULE_CATALOG = (
     {"id": "900011", "label": "Bloqueo por enumeración"},
     {"id": "900012", "label": "Acceso a copias/archivos sensibles (.env, .git, backups)"},
     {"id": "900013", "label": "Wrappers PHP y traversal LFI/RFI"},
+    {"id": "900014", "label": "Acceso HTTP a .user.ini / .htpasswd"},
+    {"id": "900015", "label": "Doble extensión ejecutable PHP (.jpg.php, etc.)"},
+    {"id": "900016", "label": "Marcadores de deserialización PHP/PHAR en entrada"},
+    {"id": "900017", "label": "Exposición de logs de depuración y phpinfo"},
 )
 WAF_RULE_IDS = frozenset(item["id"] for item in WAF_RULE_CATALOG)
 
@@ -418,7 +422,7 @@ class Daemon:
             if isinstance(site, str) and not self._authorized_for_site(site, peer_uid, auth_scope):
                 return {"ok": False, "error": "no autorizado"}
             try:
-                limit = min(int(request.get("limit", 50)), 500)
+                limit = max(1, min(int(request.get("limit", 50)), 500))
             except (TypeError, ValueError):
                 limit = 50
             rows = self.state.list_incidents(site=site if isinstance(site, str) else None, limit=limit)
@@ -489,17 +493,27 @@ class Daemon:
             elif not self._is_panel_caller(peer_uid, auth_scope):
                 return {"ok": False, "error": "site requerido"}
             patch = entry.directory / "patch.diff"
+            if patch.is_symlink():
+                return {"ok": False, "error": "no se pudo leer el diff: enlace simbólico rechazado"}
             try:
-                diff = patch.read_text(encoding="utf-8", errors="replace")
+                flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                fd = os.open(patch, flags)
+                try:
+                    with os.fdopen(fd, "rb") as handle:
+                        raw_diff = handle.read(MAX_DIFF + 1)
+                except Exception:
+                    raise
             except OSError as exc:
                 return {"ok": False, "error": f"no se pudo leer el diff: {exc}"}
+            truncated = len(raw_diff) > MAX_DIFF
+            diff = raw_diff[:MAX_DIFF].decode("utf-8", errors="replace")
             return {
                 "ok": True,
                 "data": {
                     "incident_id": incident_id,
                     "path": entry.metadata.get("path", ""),
-                    "diff": diff[:MAX_DIFF],
-                    "truncated": len(diff) > MAX_DIFF,
+                    "diff": diff,
+                    "truncated": truncated,
                 },
             }
         if command == "whitelist_add":
@@ -512,9 +526,13 @@ class Daemon:
             resolved = SitePathResolver(self.scanner.config.virtual_root).resolve(path)
             if resolved.site != site or not self._authorized_for_site(site, peer_uid, auth_scope):
                 return {"ok": False, "error": "no autorizado"}
+            try:
+                safe_path = resolve_within(path, Path(self.scanner.config.virtual_root) / site)
+            except (OSError, ValueError) as exc:
+                return {"ok": False, "error": f"ruta no permitida: {exc}"}
             digest = request.get("sha256")
             if digest is None:
-                digest = _file_sha256(Path(path))
+                digest = _file_sha256(safe_path)
             if not isinstance(digest, str) or not _valid_sha256(digest):
                 return {"ok": False, "error": "no se pudo leer el archivo para calcular su hash"}
             digest = digest.lower()
@@ -630,7 +648,7 @@ class Daemon:
             if not credentials:
                 return {"ok": False, "error": "no se encontraron credenciales de base de datos"}
             try:
-                max_rows = min(int(request.get("max_rows", 100000)), 500000)
+                max_rows = max(1, min(int(request.get("max_rows", 100000)), 500000))
             except (TypeError, ValueError):
                 max_rows = 100000
             digest = str(request.get("sha256", "")).lower()
@@ -1114,9 +1132,11 @@ class Daemon:
     def _set_waf_rule(self, site: str, rule_id: str, disabled: bool) -> dict[str, Any]:
         """Activa/desactiva una regla A360 para un sitio y recarga Apache."""
         site_dir = Path(self.config.httpd_conf_dir) / site
-        if not site_dir.is_dir():
+        if site_dir.is_symlink() or not site_dir.is_dir():
             return {"ok": False, "error": f"no existe la configuración de Apache para {site}"}
         path = site_dir / "antivirus360-waf.conf"
+        if path.is_symlink():
+            return {"ok": False, "error": "archivo WAF inválido (enlace simbólico)"}
         previous = path.read_bytes() if path.is_file() else None
         self.state.set_waf_rule(site, rule_id, disabled)
         disabled_ids = self.state.list_waf_rules(site)
@@ -1127,7 +1147,7 @@ class Daemon:
                     "# Excepciones ModSecurity para este sitio.\n"
                     "SecRuleRemoveById " + " ".join(disabled_ids) + "\n"
                 ).encode("utf-8")
-                atomic_write(path, content, mode=0o644)
+                atomic_write(path, content, mode=0o644, safe_root=self.config.httpd_conf_dir)
             elif path.exists():
                 path.unlink()
             if self.config.httpd_reload:
@@ -1137,9 +1157,10 @@ class Daemon:
             self.state.set_waf_rule(site, rule_id, not disabled)
             try:
                 if previous is None:
-                    path.unlink(missing_ok=True)
+                    if not path.is_symlink():
+                        path.unlink(missing_ok=True)
                 else:
-                    atomic_write(path, previous, mode=0o644)
+                    atomic_write(path, previous, mode=0o644, safe_root=self.config.httpd_conf_dir)
             except OSError:
                 pass
             return {"ok": False, "error": f"no se pudo aplicar (sin cambios): {exc}"}
@@ -1346,12 +1367,33 @@ class Daemon:
         corpus = COMPARE_CORPUS.resolve()
         virtual = Path(self.scanner.config.virtual_root).resolve()
         candidate = Path(relative)
-        target = candidate.resolve() if candidate.is_absolute() else (corpus / relative).resolve()
-        if not (target.is_relative_to(corpus) or target.is_relative_to(virtual)):
+        raw_target = candidate if candidate.is_absolute() else (corpus / relative)
+        target = None
+        for allowed_root in (corpus, virtual):
+            try:
+                target = resolve_within(raw_target, allowed_root)
+                break
+            except (OSError, ValueError):
+                continue
+        if target is None:
             return {"ok": False, "error": "ruta no permitida"}
-        if not target.is_file():
+        if target.is_symlink() or not target.is_file():
             return {"ok": False, "error": "no existe el archivo"}
-        data = target.read_bytes()
+        try:
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(target, flags)
+            with os.fdopen(fd, "rb") as handle:
+                info = os.fstat(handle.fileno())
+                if not stat.S_ISREG(info.st_mode):
+                    return {"ok": False, "error": "no es un archivo regular"}
+                max_bytes = int(self.scanner.config.max_file_size)
+                if info.st_size > max_bytes:
+                    return {"ok": False, "error": "el archivo excede el tamaño máximo permitido"}
+                data = handle.read(max_bytes + 1)
+                if len(data) > max_bytes:
+                    return {"ok": False, "error": "el archivo excede el tamaño máximo permitido"}
+        except OSError as exc:
+            return {"ok": False, "error": f"no se pudo leer el archivo: {exc}"}
         digest = hashlib.sha256(data).hexdigest()
         with self._rules_lock:
             row_id = self.state.add_hash(digest, path=str(target), size=len(data))
@@ -1392,16 +1434,32 @@ class Daemon:
 
     def _schedule_update(self) -> dict[str, Any]:
         """Actualiza desde git y reinstala fuera del cgroup del daemon."""
-        install = Path(self.config.update_repo) / "deploy" / "install.sh"
-        if not install.is_file():
+        repo = Path(self.config.update_repo)
+        if repo.is_symlink() or not repo.is_dir():
+            return {
+                "ok": False,
+                "error": f"repositorio inválido o inexistente: {repo}",
+            }
+        install = repo / "deploy" / "install.sh"
+        if install.is_symlink() or not install.is_file():
             return {
                 "ok": False,
                 "error": f"no se encontró {install}; configura update_repo",
             }
+        branch = str(self.config.update_branch or "").strip()
+        allowed_branch_chars = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-")
+        if (
+            not branch
+            or len(branch) > 128
+            or branch.startswith("-")
+            or ".." in branch
+            or not all(ch in allowed_branch_chars for ch in branch)
+        ):
+            return {"ok": False, "error": "rama de actualización inválida"}
         script = (
-            f"cd {shlex.quote(str(self.config.update_repo))} && "
+            f"cd {shlex.quote(str(repo))} && "
             f"git fetch origin && "
-            f"git pull --ff-only origin {shlex.quote(self.config.update_branch)} && "
+            f"git pull --ff-only origin -- {shlex.quote(branch)} && "
             f"bash {shlex.quote(str(install))}"
         )
         command = [
@@ -1452,10 +1510,17 @@ class Daemon:
         self, path: Path, site: str, *, expected_sha256: str | None = None
     ) -> dict[str, Any]:
         """Aplica extirpaciones AST de alta confianza o cuarentena, con copia previa en el Vault."""
+        safe_root = (
+            Path(self.scanner.config.virtual_root) / site
+            if site
+            else Path(self.scanner.config.virtual_root)
+        )
         try:
-            path = resolve_within(path, self.scanner.config.virtual_root)
+            path = resolve_within(path, safe_root)
         except (OSError, ValueError) as exc:
             return {"ok": False, "error": f"ruta no permitida: {exc}"}
+        if expected_sha256 and not path.is_file():
+            return {"ok": False, "error": "expected_sha256 requiere un archivo regular"}
         report = self.scanner.scan(path)
         applied: list[dict[str, Any]] = []
         skipped: list[dict[str, Any]] = []
@@ -1742,9 +1807,17 @@ class Daemon:
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
         peer_uid = _peer_uid(writer)
+        error_streak = 0
         try:
             while True:
-                line = await reader.readline()
+                try:
+                    line = await asyncio.wait_for(reader.readline(), timeout=30.0)
+                except asyncio.TimeoutError:
+                    await _send(writer, {"ok": False, "error": "tiempo de espera agotado"})
+                    break
+                except (asyncio.LimitOverrunError, ValueError):
+                    await _send(writer, {"ok": False, "error": "petición demasiado grande"})
+                    break
                 if not line:
                     break
                 if len(line) > MAX_REQUEST:
@@ -1753,16 +1826,26 @@ class Daemon:
                 try:
                     request = json.loads(line)
                 except json.JSONDecodeError:
+                    error_streak += 1
                     await _send(writer, {"ok": False, "error": "JSON inválido"})
+                    if error_streak >= 5:
+                        break
                     continue
                 if not isinstance(request, dict):
+                    error_streak += 1
                     await _send(writer, {"ok": False, "error": "se esperaba un objeto JSON"})
+                    if error_streak >= 5:
+                        break
                     continue
                 try:
                     request, auth_scope = self.authenticate_with_scope(request)
                 except EnvelopeError as exc:
+                    error_streak += 1
                     await _send(writer, {"ok": False, "error": str(exc)})
+                    if error_streak >= 5:
+                        break
                     continue
+                error_streak = 0
                 command = request.get("cmd")
                 if command in {"scan", "compare_sites"} or command in BLOCKING_COMMANDS:
                     response = await asyncio.to_thread(
@@ -1815,9 +1898,16 @@ def _uid_for_user(name: str) -> int | None:
 
 
 def _file_sha256(path: Path) -> str | None:
+    if path.is_symlink():
+        return None
     try:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(path, flags)
         digest = hashlib.sha256()
-        with path.open("rb") as handle:
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                return None
             for chunk in iter(lambda: handle.read(1024 * 1024), b""):
                 digest.update(chunk)
         return digest.hexdigest()

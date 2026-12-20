@@ -14,11 +14,16 @@ from __future__ import annotations
 
 import hashlib
 import io
+import ipaddress
 import json
 import os
+import re
 import shutil
+import socket
+import stat
 import subprocess
 import tempfile
+import urllib.parse
 import urllib.request
 import zipfile
 from dataclasses import dataclass
@@ -30,6 +35,9 @@ from . import __version__
 YARA_SUFFIXES = (".yar", ".yara")
 CLAMAV_SUFFIXES = (".hdb", ".ndb", ".ldb", ".hsb", ".mdb", ".cdb", ".sdb")
 MAX_FEED_BYTES = 64 * 1024 * 1024
+_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_READ_CHUNK = 65536
 
 
 class FeedError(RuntimeError):
@@ -53,41 +61,101 @@ def load_manifest(data: bytes) -> FeedManifest:
     version = str(payload.get("version") or "").strip()
     rules = str(payload.get("rules_sha256") or "").strip().lower()
     clamav = str(payload.get("clamav_sha256") or "").strip().lower()
-    if not version:
-        raise FeedError("el manifiesto no tiene versión")
-    if len(rules) != 64:
+    if not _VERSION_RE.fullmatch(version):
+        raise FeedError("el manifiesto tiene una versión inválida")
+    if not _HEX64_RE.fullmatch(rules):
         raise FeedError("el manifiesto no tiene rules_sha256 válido")
-    if clamav and len(clamav) != 64:
+    if clamav and not _HEX64_RE.fullmatch(clamav):
         raise FeedError("el manifiesto tiene clamav_sha256 inválido")
     return FeedManifest(version, rules, clamav)
 
 
 def verify_gpg(manifest: Path, signature: Path, key: str = "") -> None:
     """Verifica la firma separada; con ``key`` exige esa clave (sufijo)."""
-    command = ["gpg", "--status-fd", "1", "--verify", str(signature), str(manifest)]
+    command = [
+        "gpg",
+        "--batch",
+        "--no-tty",
+        "--no-options",
+        "--status-fd",
+        "1",
+        "--verify",
+        "--",
+        str(signature),
+        str(manifest),
+    ]
     try:
         process = subprocess.run(command, capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError) as exc:
         raise FeedError(f"gpg no disponible: {exc}") from exc
     status = process.stdout or ""
-    if process.returncode != 0 or "[GNUPG:] VALIDSIG" not in status:
+    valid_sigs = [
+        line.split()[2]
+        for line in status.splitlines()
+        if line.startswith("[GNUPG:] VALIDSIG ") and len(line.split()) > 2
+    ]
+    if process.returncode != 0 or not valid_sigs:
         detail = (process.stderr or "").strip().splitlines()
         raise FeedError("firma GPG inválida" + (f": {detail[-1]}" if detail else ""))
     if key:
-        valid = [
-            line.split()[2]
-            for line in status.splitlines()
-            if line.startswith("[GNUPG:] VALIDSIG") and len(line.split()) > 2
-        ]
-        if not any(item.upper().endswith(key.upper()) for item in valid):
+        expected_key = key.strip().upper()
+        if len(expected_key) < 16 or not re.fullmatch(r"[0-9A-F]+", expected_key):
+            raise FeedError("identificador de clave GPG inválido (se exigen >= 16 hex)")
+        if not any(item.upper().endswith(expected_key) for item in valid_sigs):
             raise FeedError("la firma no corresponde a la clave esperada")
 
 
+def _validate_feed_url(url: str) -> None:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        raise FeedError(f"URL de feed no permitida (solo https://): {url}")
+    if parsed.username or parsed.password:
+        raise FeedError("URL de feed con credenciales no permitida")
+    host = parsed.hostname.strip().lower()
+    if host in {"localhost", "localhost.localdomain"} or host.endswith(".local"):
+        raise FeedError(f"destino de feed no permitido: {host}")
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise FeedError(f"no se pudo resolver {host}: {exc}") from exc
+    for info in infos:
+        addr = info[4][0]
+        try:
+            ip = ipaddress.ip_address(addr)
+        except ValueError:
+            continue
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        ):
+            raise FeedError(f"destino de feed bloqueado por política de red: {addr}")
+
+
 def fetch_bytes(url: str, timeout: float = 60.0) -> bytes:
+    _validate_feed_url(url)
     request = urllib.request.Request(url, headers={"User-Agent": f"Antivirus360/{__version__}"})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.read()
+            final_url = response.geturl()
+            if final_url and final_url != url:
+                _validate_feed_url(final_url)
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                chunk = response.read(_READ_CHUNK)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_FEED_BYTES:
+                    raise FeedError("el feed descargado excede el tamaño máximo permitido")
+                chunks.append(chunk)
+            return b"".join(chunks)
+    except FeedError:
+        raise
     except Exception as exc:  # red, 404, timeout
         raise FeedError(f"no se pudo descargar {url}: {exc}") from exc
 
@@ -97,7 +165,8 @@ def current_version(dest_root: str | Path) -> str:
         payload = json.loads((Path(dest_root) / "manifest.json").read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return ""
-    return str(payload.get("version") or "")
+    value = str(payload.get("version") or "").strip()
+    return value if _VERSION_RE.fullmatch(value) else ""
 
 
 def apply_feed(
@@ -142,7 +211,11 @@ def apply_feed(
         previous = current_version(root)
         backup = ""
         if (root / "yara").exists():
-            backup_dir = root / f"backup-{previous or 'old'}"
+            safe_prev = previous if _VERSION_RE.fullmatch(previous) else "old"
+            root_resolved = root.resolve(strict=False)
+            backup_dir = root / f"backup-{safe_prev}"
+            if backup_dir.is_symlink() or not backup_dir.resolve(strict=False).is_relative_to(root_resolved):
+                raise FeedError("ruta de respaldo insegura fuera de dest_root")
             if backup_dir.exists():
                 shutil.rmtree(backup_dir)
             (root / "yara").rename(backup_dir)
@@ -193,6 +266,7 @@ def update_from_urls(
 
 def _extract(content: bytes, destination: Path, suffixes: tuple[str, ...]) -> int:
     destination.mkdir(parents=True, exist_ok=True)
+    dest_resolved = destination.resolve(strict=False)
     count = 0
     total_bytes = 0
     try:
@@ -203,22 +277,39 @@ def _extract(content: bytes, destination: Path, suffixes: tuple[str, ...]) -> in
         for info in archive.infolist():
             if info.is_dir():
                 continue
-            name = PurePosixPath(info.filename)
-            if name.is_absolute() or ".." in name.parts:
-                raise FeedError(f"ruta insegura en el ZIP: {info.filename}")
+            raw_name = info.filename
+            if "\x00" in raw_name or "\\" in raw_name:
+                raise FeedError(f"ruta insegura en el ZIP: {raw_name}")
+            mode = (info.external_attr >> 16) & 0o170000
+            if mode == stat.S_IFLNK:
+                raise FeedError(f"symlink no permitido en el ZIP: {raw_name}")
+            name = PurePosixPath(raw_name)
+            if name.is_absolute() or ".." in name.parts or "" in name.parts[1:]:
+                raise FeedError(f"ruta insegura en el ZIP: {raw_name}")
             if not name.name.lower().endswith(suffixes):
                 continue
-            total_bytes += info.file_size
-            if total_bytes > MAX_FEED_BYTES:
-                raise FeedError("el archivo del feed excede el tamaño máximo descomprimido")
-            data = archive.read(info)
-            if len(data) > MAX_FEED_BYTES:
-                raise FeedError("el archivo del feed excede el tamaño máximo descomprimido")
+            chunks: list[bytes] = []
+            entry_bytes = 0
+            with archive.open(info, "r") as member:
+                while True:
+                    chunk = member.read(_READ_CHUNK)
+                    if not chunk:
+                        break
+                    entry_bytes += len(chunk)
+                    total_bytes += len(chunk)
+                    if entry_bytes > MAX_FEED_BYTES or total_bytes > MAX_FEED_BYTES:
+                        raise FeedError("el archivo del feed excede el tamaño máximo descomprimido")
+                    chunks.append(chunk)
+            data = b"".join(chunks)
             parts = name.parts
             # Se acepta tanto "a.yar" como "yara/a.yar" (o "clamav/x.ldb").
             if len(parts) > 1 and parts[0].lower() in {"yara", "rules", "clamav", "signatures"}:
                 parts = parts[1:]
+            if not parts:
+                continue
             target = destination.joinpath(*parts)
+            if not target.resolve(strict=False).is_relative_to(dest_resolved):
+                raise FeedError(f"ruta de destino fuera del directorio permitido: {raw_name}")
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
             count += 1

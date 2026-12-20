@@ -206,3 +206,86 @@ rule A360_PHP_Disguised_In_Image
         ($php or $php_short) and not ($php at 0) and not ($php_short at 0)
         and (($gif at 0) or ($jpeg at 0) or ($png at 0))
 }
+
+rule A360_PHP_Callback_RCE
+{
+    meta:
+        description = "Callback function executing HTTP request input"
+        severity = "critical"
+        remediation = "surgical"
+        family = "webshell"
+    strings:
+        $a = /\b(array_map|array_filter|array_walk|usort|uasort|uksort|call_user_func|call_user_func_array|register_shutdown_function)\s*\([^;]{0,200}\$_(POST|GET|REQUEST|COOKIE)/ nocase
+    condition:
+        $a
+}
+
+rule A360_PHP_ProcOpen_Pipes
+{
+    meta:
+        description = "Interactive proc_open shell with descriptor pipes"
+        severity = "high"
+        remediation = "review"
+        family = "webshell"
+    strings:
+        $proc = /proc_open\s*\(/ nocase
+        $pipe = /["']pipe["']/ nocase
+        $input = /(\$_(POST|GET|REQUEST|COOKIE)|fsockopen|stream_socket_client)/ nocase
+    condition:
+        $proc and $pipe and $input
+}
+
+rule A360_PHP_Input_Stream_Exec
+{
+    meta:
+        description = "Direct execution or inclusion from php://input"
+        severity = "critical"
+        remediation = "surgical"
+        family = "webshell"
+    strings:
+        $a = /\b(eval|assert|include|require)(_once)?\s*\(?[^;]{0,160}php:\/\/input/ nocase
+    condition:
+        $a
+}
+
+rule A360_PHP_Phar_Deserialization
+{
+    meta:
+        description = "PHAR wrapper combined with file or deserialization call"
+        severity = "high"
+        remediation = "review"
+        family = "deserialization"
+    strings:
+        $a = /phar:\/\/[^;]{0,200}(file_exists|is_file|fopen|file_get_contents|unlink|unserialize)/ nocase
+    condition:
+        $a
+}
+
+rule A360_PHP_WP_Hidden_Admin_Backdoor
+{
+    meta:
+        description = "WordPress administrator creation or mu-plugin drop via HTTP input"
+        severity = "critical"
+        remediation = "review"
+        family = "wp_backdoor"
+    strings:
+        $wp_admin = /wp_insert_user\s*\([^;]{0,300}administrator/ nocase
+        $mu_drop = /file_put_contents\s*\([^;]{0,200}wp-content\/mu-plugins/ nocase
+        $req = /\$_(POST|GET|REQUEST|COOKIE)/ nocase
+    condition:
+        $req and ($wp_admin or $mu_drop)
+}
+
+rule A360_PHP_Mailer_Spam_Shell
+{
+    meta:
+        description = "PHP mail/mb_send_mail driven directly by HTTP request input"
+        severity = "high"
+        remediation = "review"
+        family = "spam_mailer"
+    strings:
+        $a = /\b(mb_send_mail|mail)\s*\([^;]{0,200}\$_(POST|GET|REQUEST)/ nocase
+    condition:
+        $a
+}
+

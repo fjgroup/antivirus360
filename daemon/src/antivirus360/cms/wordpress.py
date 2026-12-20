@@ -25,6 +25,25 @@ LOCALIZED_PACKAGE_URL = "https://{lang}.wordpress.org/wordpress-{version}-{local
 IGNORED_ROOT_FILES = {"wp-config.php", ".htaccess", ".user.ini", ".htpasswd"}
 _VERSION_RE = re.compile(r"\$wp_version\s*=\s*['\"]([^'\"]+)['\"]")
 _LOCALE_RE = re.compile(r"\$wp_local_package\s*=\s*['\"]([^'\"]+)['\"]")
+_SAFE_WP_VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9]+){1,3}(?:-[A-Za-z0-9.]+)?$")
+_SAFE_WP_LOCALE_RE = re.compile(r"^[a-z]{2,3}(?:_[A-Z]{2})?(?:_[A-Za-z0-9]+)?$")
+MAX_DOWNLOAD_BYTES = 128 * 1024 * 1024
+MAX_MEMBER_BYTES = 32 * 1024 * 1024
+MAX_JSON_BYTES = 8 * 1024 * 1024
+
+
+def _read_bounded(stream: Any, limit: int, label: str) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = stream.read(65536)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit:
+            raise WordpressError(f"{label} excede el tamaño máximo permitido")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 class WordpressError(RuntimeError):
@@ -77,7 +96,7 @@ def detect_wordpress(root: str | Path) -> WpInstallation | None:
     candidates = [base, base / "wordpress", base / "public", base / "htdocs"]
     for candidate in candidates:
         version_file = candidate / "wp-includes" / "version.php"
-        if not version_file.is_file():
+        if version_file.is_symlink() or not version_file.is_file():
             continue
         try:
             text = version_file.read_text(encoding="utf-8", errors="replace")
@@ -116,11 +135,18 @@ def core_manifest(
     if offline:
         return None, "none", f"sin manifiesto en caché ({cache_file.name}) y modo offline"
 
-    url = CHECKSUMS_URL.format(version=urllib.parse.quote(version), locale=urllib.parse.quote(locale))
+    if not _SAFE_WP_VERSION_RE.fullmatch(version):
+        return None, "none", f"versión de WordPress inválida: {version!r}"
+    if not _SAFE_WP_LOCALE_RE.fullmatch(locale):
+        return None, "none", f"locale de WordPress inválido: {locale!r}"
+    url = CHECKSUMS_URL.format(
+        version=urllib.parse.quote(version, safe=""),
+        locale=urllib.parse.quote(locale, safe=""),
+    )
     request = urllib.request.Request(url, headers={"User-Agent": f"Antivirus360/{__version__}"})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            payload = json.loads(response.read().decode("utf-8"))
+            payload = json.loads(_read_bounded(response, MAX_JSON_BYTES, "manifiesto").decode("utf-8"))
     except Exception as exc:
         return None, "none", f"no se pudo descargar el manifiesto: {exc}"
     checksums = payload.get("checksums") or {}
@@ -191,21 +217,29 @@ def download_package(
         return destination
     if locale == "en_US" and legacy.is_file():
         return legacy
+    if not _SAFE_WP_VERSION_RE.fullmatch(version):
+        raise WordpressError(f"versión de WordPress inválida: {version!r}")
+    if locale and not _SAFE_WP_LOCALE_RE.fullmatch(locale):
+        raise WordpressError(f"locale de WordPress inválido: {locale!r}")
     cache_dir.mkdir(parents=True, exist_ok=True)
     urls: list[str] = []
     if locale and locale != "en_US":
-        urls.append(
-            LOCALIZED_PACKAGE_URL.format(
-                lang=locale.split("_")[0], version=version, locale=locale
+        lang = locale.split("_")[0]
+        if re.fullmatch(r"[a-z]{2,3}", lang):
+            urls.append(
+                LOCALIZED_PACKAGE_URL.format(
+                    lang=lang,
+                    version=urllib.parse.quote(version, safe=""),
+                    locale=urllib.parse.quote(locale, safe=""),
+                )
             )
-        )
-    urls.append(PACKAGE_URL.format(version=version))
+    urls.append(PACKAGE_URL.format(version=urllib.parse.quote(version, safe="")))
     last_error: Exception | None = None
     for url in urls:
         request = urllib.request.Request(url, headers={"User-Agent": f"Antivirus360/{__version__}"})
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
-                data = response.read()
+                data = _read_bounded(response, MAX_DOWNLOAD_BYTES, "paquete de WordPress")
         except Exception as exc:  # el paquete localizado puede no existir
             last_error = exc
             continue
@@ -254,7 +288,7 @@ def restore_wordpress(
             skipped.append(relative)
             continue
         target = report.installation.root / relative
-        if target.is_symlink():
+        if _has_symlink_component(report.installation.root, relative):
             skipped.append(relative)
             continue
         if dry_run:
@@ -291,7 +325,7 @@ def restore_wordpress(
         atomic_write(
             target,
             data,
-            mode=int(getattr(stat, "st_mode", 0o644)) & 0o7777,
+            mode=int(getattr(stat, "st_mode", 0o644)) & 0o0777,
             uid=getattr(stat, "st_uid", None),
             gid=getattr(stat, "st_gid", None),
             safe_root=report.installation.root,
@@ -328,14 +362,26 @@ def _md5_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _has_symlink_component(root: Path, relative: str) -> bool:
+    current = root
+    for part in relative.split("/"):
+        current = current / part
+        if current.is_symlink():
+            return True
+    return False
+
+
 def _package_files(package: Path, wanted: set[str]) -> dict[str, bytes]:
     out: dict[str, bytes] = {}
     if package.suffix.lower() == ".zip":
         with zipfile.ZipFile(package) as archive:
-            for name in archive.namelist():
-                relative = _strip_package_prefix(name)
+            for info in archive.infolist():
+                if info.is_dir():
+                    continue
+                relative = _strip_package_prefix(info.filename)
                 if relative in wanted:
-                    out[relative] = archive.read(name)
+                    with archive.open(info, "r") as member:
+                        out[relative] = _read_bounded(member, MAX_MEMBER_BYTES, info.filename)
         return out
     with tarfile.open(package, "r:*") as tar:
         for member in tar.getmembers():
@@ -346,7 +392,7 @@ def _package_files(package: Path, wanted: set[str]) -> dict[str, bytes]:
                 continue
             extracted = tar.extractfile(member)
             if extracted is not None:
-                out[relative] = extracted.read()
+                out[relative] = _read_bounded(extracted, MAX_MEMBER_BYTES, member.name)
     return out
 
 

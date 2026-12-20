@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import os
 import re
 import subprocess
 import time
@@ -32,6 +33,8 @@ _APACHE_TS = re.compile(r"^\[(?P<ts>[A-Z][a-z]{2} [A-Z][a-z]{2} +\d+ [\d:.]+ \d{
 _SNUFFLE_RULE = re.compile(r"\b(sp\.[a-z0-9_.]+)", re.IGNORECASE)
 _IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _SITE_RE = re.compile(r"^site\d+$")
+_JAIL_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+_SNUFFLE_SITE = re.compile(r"/home/virtual/(site\d+)/")
 _WEBSERVER_RE = re.compile(r"^webserver=(\S+)", re.MULTILINE)
 
 
@@ -145,10 +148,26 @@ def parse_snuffleupagus(line: str, domains: dict[str, str] | None = None) -> Waf
     client = _MODSEC_CLIENT.search(line)
     ip = ""
     if client:
-        ip = _clean_ip(client.group("addr"))
+        candidate = _clean_ip(client.group("addr"))
+        try:
+            ip = str(ipaddress.ip_address(candidate))
+        except ValueError:
+            ip = ""
     else:
-        found = _IPV4.search(line)
-        ip = found.group(0) if found else ""
+        for found in _IPV4.findall(line):
+            try:
+                ip = str(ipaddress.ip_address(found))
+                break
+            except ValueError:
+                continue
+    site = ""
+    site_match = _SNUFFLE_SITE.search(line)
+    if site_match:
+        site = site_match.group(1)
+    elif domains:
+        host_match = _MODSEC_HOST.search(line)
+        if host_match:
+            site = _site_for_host(host_match.group("host"), domains)
     rule_id = rule.group(1)
     severity = (
         Severity.HIGH
@@ -160,7 +179,7 @@ def parse_snuffleupagus(line: str, domains: dict[str, str] | None = None) -> Waf
         rule_id=rule_id,
         ip=ip,
         uri="",
-        site="",
+        site=site,
         severity=severity,
         detail=line.strip()[:300],
         created_at=_timestamp(line),
@@ -175,14 +194,18 @@ def collect_events(
     max_bytes: int = MAX_LOG_BYTES,
 ) -> list[WafEvent]:
     events: list[WafEvent] = []
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     for log in logs:
         path = Path(log)
         try:
-            with path.open("rb") as handle:
+            if path.is_symlink():
+                continue
+            fd = os.open(path, flags)
+            with os.fdopen(fd, "rb") as handle:
                 handle.seek(0, 2)
                 size = handle.tell()
                 handle.seek(max(0, size - max_bytes))
-                data = handle.read()
+                data = handle.read(max_bytes)
         except OSError:
             continue
         for line in data.decode("utf-8", "replace").splitlines():
@@ -204,6 +227,8 @@ def ban_ip(
     except ValueError:
         return False
     if not address.is_global:
+        return False
+    if not _JAIL_RE.fullmatch(jail):
         return False
     command = ["fail2ban-client", "set", jail, "banip", str(address)]
     run = runner or subprocess.run
@@ -255,12 +280,13 @@ def site_domains(virtual_root: str | Path = "/home/virtual") -> dict[str, str]:
     out: dict[str, str] = {}
     base = Path(virtual_root)
     for site_dir in sorted(base.glob("site*")):
-        if not _SITE_RE.match(site_dir.name):
+        if not _SITE_RE.match(site_dir.name) or site_dir.is_symlink() or not site_dir.is_dir():
+            continue
+        apache_file = site_dir / "info" / "current" / "apache"
+        if apache_file.is_symlink() or not apache_file.is_file():
             continue
         try:
-            text = (site_dir / "info" / "current" / "apache").read_text(
-                encoding="utf-8", errors="replace"
-            )
+            text = apache_file.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
         match = _WEBSERVER_RE.search(text)

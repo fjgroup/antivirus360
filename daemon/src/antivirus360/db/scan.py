@@ -86,16 +86,11 @@ _RULES: tuple[tuple[str, re.Pattern[str], Severity, bool], ...] = (
         True,
     ),
     (
-        # Skimmer moderno: decodifica con atob y luego inyecta un <script>.
-        "A360-DB-JS-SKIM-ATOB",
-        re.compile(
-            r"(?=[\s\S]*\batob\s*\()(?=[\s\S]*(?:document\.write|createElement\s*\(\s*['\"]script))[\s\S]*",
-            re.IGNORECASE,
-        ),
-        Severity.HIGH,
+        "A360-DB-EVAL-BASE64",
+        re.compile(r"eval\s*\(\s*base64_decode", re.IGNORECASE),
+        Severity.CRITICAL,
         False,
     ),
-    ("A360-DB-EVAL-BASE64", re.compile(r"eval\s*\(\s*base64_decode", re.IGNORECASE), Severity.CRITICAL, False),
     (
         "A360-DB-EVAL-DECODE",
         re.compile(r"\beval\s*\(\s*(?:gzinflate|gzuncompress|str_rot13|hex2bin)\s*\(", re.IGNORECASE),
@@ -295,6 +290,10 @@ def _wordpress_url_findings(
     return findings
 
 
+_ATOB_RE = re.compile(r"\batob\s*\(", re.IGNORECASE)
+_INJECT_SCRIPT_RE = re.compile(r"document\.write|createElement\s*\(\s*['\"]script", re.IGNORECASE)
+
+
 class _State:
     def __init__(self) -> None:
         self.rule_ids: list[str] = []
@@ -317,6 +316,15 @@ class _State:
                 cleaned = pattern.sub("", cleaned)
             else:
                 self.cleanable = False
+        # Skimmer moderno: evaluación lineal sin lookaheads polinomiales.
+        atob_match = _ATOB_RE.search(cleaned)
+        if atob_match and _INJECT_SCRIPT_RE.search(cleaned):
+            self.rule_ids.append("A360-DB-JS-SKIM-ATOB")
+            if Severity.HIGH.rank > self.severity.rank:
+                self.severity = Severity.HIGH
+            if not self.snippet:
+                self.snippet = atob_match.group(0)[:160]
+            self.cleanable = False
         return cleaned
 
 

@@ -7,12 +7,76 @@ const PORT = Number(process.env.PORT || 3000);
 const HOST = "0.0.0.0";
 
 const app = express();
+app.disable("x-powered-by");
 const state = new AppState();
+
+const CSRF_TTL_MS = 2 * 60 * 60 * 1000;
+const CSRF_MAX_TOKENS = 10_000;
+const csrfTokens = new Map<string, number>();
+
+function issueCsrfToken(): string {
+  const now = Date.now();
+  if (csrfTokens.size >= CSRF_MAX_TOKENS) {
+    for (const [tok, exp] of csrfTokens) {
+      if (exp <= now) csrfTokens.delete(tok);
+    }
+    if (csrfTokens.size >= CSRF_MAX_TOKENS) {
+      const oldest = csrfTokens.keys().next().value;
+      if (oldest) csrfTokens.delete(oldest);
+    }
+  }
+  const token = crypto.randomBytes(24).toString("hex");
+  csrfTokens.set(token, now + CSRF_TTL_MS);
+  return token;
+}
+
+function isValidCsrfToken(candidate: unknown): boolean {
+  if (typeof candidate !== "string" || !/^[0-9a-f]{48}$/.test(candidate)) {
+    return false;
+  }
+  const now = Date.now();
+  const expires = csrfTokens.get(candidate);
+  if (expires === undefined || expires <= now) {
+    if (expires !== undefined) csrfTokens.delete(candidate);
+    return false;
+  }
+  return true;
+}
+
+function isSameOriginIfPresent(req: Request): boolean {
+  const origin = req.get("origin");
+  if (!origin) return true;
+  const forwardedHost = req.get("x-forwarded-host")?.split(",")[0]?.trim();
+  const host = (forwardedHost || req.get("host") || "").toLowerCase();
+  if (!host) return false;
+  try {
+    return new URL(origin).host.toLowerCase() === host;
+  } catch {
+    return false;
+  }
+}
+
+app.use((_req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  next();
+});
 
 app.set("view engine", "ejs");
 app.set("views", path.resolve(process.cwd(), "views"));
-app.use(express.urlencoded({ extended: false }));
-app.use(express.json());
+app.use(express.urlencoded({ extended: false, limit: "64kb" }));
+app.use(express.json({ limit: "64kb" }));
+
+app.use((req, res, next) => {
+  if (req.method !== "POST") return next();
+  const supplied = req.body?._token ?? req.get("x-csrf-token");
+  if (!isValidCsrfToken(supplied) || !isSameOriginIfPresent(req)) {
+    return res.status(403).type("text/plain").send("Token CSRF inválido o expirado. Recarga la página.");
+  }
+  return next();
+});
 
 const ACTION_LABELS: Record<string, string> = {
   none: "ninguna",
@@ -78,8 +142,11 @@ app.get("/api/health", (_req: Request, res: Response) => {
 });
 
 app.get("/api/status", (req: Request, res: Response) => {
-  const site = typeof req.query.site === "string" ? req.query.site : undefined;
-  res.json({ ok: true, data: state.getStatus(site) });
+  const rawSite = typeof req.query.site === "string" ? req.query.site.trim() : "";
+  if (rawSite && !state.getSites().includes(rawSite)) {
+    return res.status(400).json({ ok: false, error: "sitio inválido" });
+  }
+  res.json({ ok: true, data: state.getStatus(rawSite || undefined) });
 });
 
 app.get("/", (req: Request, res: Response) => {
@@ -106,7 +173,7 @@ app.get("/", (req: Request, res: Response) => {
     : { runs: [], run_id: "", rows: [], from: "", to: "" };
 
   const flashes = state.consumeFlashes();
-  const csrf = crypto.randomBytes(16).toString("hex");
+  const csrf = issueCsrfToken();
 
   res.render("index", {
     isAdmin,

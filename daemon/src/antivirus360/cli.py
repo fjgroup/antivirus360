@@ -518,11 +518,7 @@ def _run_scan(args: argparse.Namespace) -> int:
     config = _config_from_args(args, require_paths=True)
     paths = list(args.paths)
     if args.all_sites:
-        paths.extend(
-            str(path)
-            for path in sorted(Path(config.virtual_root).glob("site*/shadow/var/www"))
-            if path.is_dir()
-        )
+        paths.extend(str(path) for _, path in site_webroots(config.virtual_root))
     if not paths:
         print("a360: indica una ruta o usa --all-sites", file=sys.stderr)
         return 2

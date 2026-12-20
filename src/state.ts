@@ -836,7 +836,12 @@ export class AppState {
     enabled: boolean
   ): { ok: true; config: NotifySettings } | { ok: false; error: string } {
     const trimmed = email.trim();
-    if (trimmed && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(trimmed)) {
+    if (
+      trimmed &&
+      (trimmed.length > 254 ||
+        /[\r\n\0,;<>]/.test(trimmed) ||
+        !/^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$/.test(trimmed))
+    ) {
       return { ok: false, error: "correo del administrador inválido" };
     }
     if (enabled && !trimmed) {

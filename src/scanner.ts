@@ -37,7 +37,26 @@ export function classifyKind(filePath: string, content: string): FileKind {
   const ext = path.extname(filePath).toLowerCase();
   if (base === ".htaccess") return "htaccess";
   if (base === ".user.ini") return "userini";
-  if ([".php", ".phtml", ".php5", ".php7", ".php8", ".inc"].includes(ext)) {
+  if (
+    [
+      ".php",
+      ".php2",
+      ".php3",
+      ".php4",
+      ".php5",
+      ".php6",
+      ".php7",
+      ".php8",
+      ".phtml",
+      ".pht",
+      ".phpt",
+      ".phps",
+      ".phar",
+      ".inc",
+      ".module",
+      ".suspected",
+    ].includes(ext)
+  ) {
     return "php";
   }
   if (ext === ".js" || ext === ".mjs") return "js";
@@ -197,6 +216,44 @@ const PHP_RULES: RegexRule[] = [
     remediation: "review",
     detail: "Comandos típicos de reconocimiento o exfiltración en una webshell.",
     source: "yara",
+  },
+  {
+    ruleId: "A360-PHP-CALLBACK-RCE",
+    pattern: new RegExp(
+      `\\b(?:array_map|array_filter|array_walk|usort|uasort|uksort|call_user_func|call_user_func_array|register_shutdown_function)\\s*\\([^;]{0,200}${SUPERGLOBAL}`,
+      "gis"
+    ),
+    title: "Ejecución por callback con entrada del usuario",
+    severity: "critical",
+    remediation: "surgical",
+    detail: "Técnica habitual para evadir filtros de eval()/system() mediante callbacks.",
+  },
+  {
+    ruleId: "A360-PHP-INPUT-STREAM-EVAL",
+    pattern: /\b(?:eval|assert|include|require)(?:_once)?\s*\(?[^;]{0,160}php:\/\/input/gis,
+    title: "Ejecución o inclusión directa desde php://input",
+    severity: "critical",
+    remediation: "surgical",
+    detail: "Ejecuta el cuerpo bruto de la petición HTTP sin dejar rastro en $_POST.",
+  },
+  {
+    ruleId: "A360-PHP-PHAR-UNSERIALIZE",
+    pattern: /phar:\/\/[^;]{0,200}(?:file_exists|is_file|fopen|file_get_contents|unlink|unserialize)/gis,
+    title: "Posible deserialización PHAR",
+    severity: "high",
+    remediation: "review",
+    detail: "El wrapper phar:// dispara deserialización de metadatos en operaciones de archivo.",
+  },
+  {
+    ruleId: "A360-PHP-MAILER-SPAM",
+    pattern: new RegExp(
+      `\\b(?:mb_send_mail|mail)\\s*\\([^;]{0,200}${SUPERGLOBAL}`,
+      "gis"
+    ),
+    title: "Envío de correo masivo desde entrada HTTP",
+    severity: "high",
+    remediation: "review",
+    detail: "Patrón típico de mailers de spam subidos en sitios comprometidos.",
   },
 ];
 
@@ -696,8 +753,8 @@ function scanJsText(text: string): Finding[] {
     });
   }
   if (
-    /new\s+Image\s*\(\s*\)\.src\s*=/i.test(text) &&
-    /(?:card_number|cc_number|cvc)/i.test(text)
+    /(?:new\s+Image\s*\(\s*\)\.src\s*=|navigator\.sendBeacon\s*\(|fetch\s*\(|XMLHttpRequest)/i.test(text) &&
+    /(?:card_number|cc_number|ccnum|cvc|cvv|exp_year|billing_card)/i.test(text)
   ) {
     findings.push({
       rule_id: "A360_JS_Crypto_Skimmer",

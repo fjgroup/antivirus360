@@ -30,6 +30,24 @@ _THEME_VERSION = re.compile(r"^\s*Version:\s*([\w.\-]+)\s*$", re.MULTILINE | re.
 # Metadatos de desarrollo que no forman parte del paquete oficial.
 _IGNORED_PARTS = {".git", ".svn", ".hg", "node_modules", "__MACOSX"}
 _IGNORED_NAMES = {".DS_Store", "Thumbs.db"}
+_SAFE_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_SAFE_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+MAX_ADDON_BYTES = 64 * 1024 * 1024
+MAX_JSON_BYTES = 8 * 1024 * 1024
+
+
+def _read_bounded(stream: Any, limit: int) -> bytes | None:
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = stream.read(65536)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 @dataclass
@@ -89,6 +107,8 @@ def detect_plugins(root: str | Path) -> list[tuple[str, str, Path]]:
             continue
         version = ""
         for php in sorted(directory.glob("*.php")):
+            if php.is_symlink() or not php.is_file():
+                continue
             try:
                 header = php.read_text(encoding="utf-8", errors="replace")[:8192]
             except OSError:
@@ -110,7 +130,7 @@ def detect_themes(root: str | Path) -> list[tuple[str, str, Path]]:
         return found
     for directory in sorted(base.iterdir()):
         style = directory / "style.css"
-        if not directory.is_dir() or directory.is_symlink() or not style.is_file():
+        if not directory.is_dir() or directory.is_symlink() or style.is_symlink() or not style.is_file():
             continue
         try:
             header = style.read_text(encoding="utf-8", errors="replace")[:8192]
@@ -138,8 +158,10 @@ def plugin_manifest(
         return cached, "cache", None
     if offline:
         return None, "none", "sin manifiesto en caché y modo offline"
+    if not _SAFE_SLUG_RE.fullmatch(slug) or not _SAFE_VERSION_RE.fullmatch(version):
+        return None, "none", "slug o versión de plugin inválidos"
     url = PLUGIN_CHECKSUMS_URL.format(
-        slug=urllib.parse.quote(slug), version=urllib.parse.quote(version)
+        slug=urllib.parse.quote(slug, safe=""), version=urllib.parse.quote(version, safe="")
     )
     payload = _fetch_json(url, timeout)
     if payload is None:
@@ -167,15 +189,19 @@ def theme_manifest(
         return cached, "cache", None
     if offline:
         return None, "none", "sin manifiesto en caché y modo offline"
+    if not _SAFE_SLUG_RE.fullmatch(slug) or not _SAFE_VERSION_RE.fullmatch(version):
+        return None, "none", "slug o versión de tema inválidos"
     url = THEME_PACKAGE_URL.format(
-        slug=urllib.parse.quote(slug), version=urllib.parse.quote(version)
+        slug=urllib.parse.quote(slug, safe=""), version=urllib.parse.quote(version, safe="")
     )
     request = urllib.request.Request(url, headers={"User-Agent": f"Antivirus360/{__version__}"})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            content = response.read()
+            content = _read_bounded(response, MAX_ADDON_BYTES)
     except Exception as exc:  # red, 404, timeout
         return None, "none", f"no se pudo descargar el tema oficial: {exc}"
+    if content is None:
+        return None, "none", "el ZIP oficial del tema excede el tamaño máximo"
     manifest = _zip_manifest(content)
     if not manifest:
         return None, "none", "el ZIP oficial del tema está vacío"
@@ -257,6 +283,7 @@ def _zip_manifest(content: bytes) -> dict[str, str]:
         archive = zipfile.ZipFile(io.BytesIO(content))
     except zipfile.BadZipFile:
         return manifest
+    total = 0
     with archive:
         for info in archive.infolist():
             if info.is_dir():
@@ -270,7 +297,12 @@ def _zip_manifest(content: bytes) -> dict[str, str]:
             relative = Path(*parts[1:]).as_posix() if len(parts) > 1 else parts[0]
             if not _is_safe_relative(relative):
                 continue
-            manifest[relative] = hashlib.md5(archive.read(info)).hexdigest()
+            with archive.open(info, "r") as member:
+                data = _read_bounded(member, MAX_ADDON_BYTES - total)
+            if data is None:
+                break
+            total += len(data)
+            manifest[relative] = hashlib.md5(data).hexdigest()
     return manifest
 
 
@@ -278,7 +310,10 @@ def _fetch_json(url: str, timeout: float) -> dict[str, Any] | None:
     request = urllib.request.Request(url, headers={"User-Agent": f"Antivirus360/{__version__}"})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            payload = json.loads(response.read().decode("utf-8"))
+            raw = _read_bounded(response, MAX_JSON_BYTES)
+            if raw is None:
+                return None
+            payload = json.loads(raw.decode("utf-8"))
     except Exception:  # red, 404, JSON inválido
         return None
     return payload if isinstance(payload, dict) else None

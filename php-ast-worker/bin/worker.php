@@ -60,12 +60,16 @@ while (($line = fgets(STDIN)) !== false) {
                 }
             } elseif (isset($request['path'])) {
                 $path = (string) $request['path'];
-                if (!is_file($path)) {
-                    throw new RuntimeException("no existe: {$path}");
+                if ($path === '' || is_link($path) || !is_file($path)) {
+                    throw new RuntimeException("no existe o enlace rechazado: {$path}");
                 }
-                $content = file_get_contents($path);
-                if ($content === false) {
-                    throw new RuntimeException("no se pudo leer: {$path}");
+                $size = @filesize($path);
+                if ($size === false || $size > $maxSize) {
+                    throw new RuntimeException("archivo demasiado grande o ilegible: {$path}");
+                }
+                $content = @file_get_contents($path, false, null, 0, $maxSize + 1);
+                if ($content === false || strlen($content) > $maxSize) {
+                    throw new RuntimeException("no se pudo leer o excede el tamaño máximo: {$path}");
                 }
             }
             if ($content === null) {

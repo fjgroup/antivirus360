@@ -244,7 +244,11 @@ def audit_mail_queue(
     counts: dict[str, int] = {site: 0 for site in site_domains}
     if not queue_dir.is_dir():
         return [], counts
-    domains = {site: domain.lower() for site, domain in site_domains.items() if domain}
+    domains = {
+        site: re.compile(r"(?<![a-z0-9.-])" + re.escape(domain.lower()) + r"(?![a-z0-9.-])")
+        for site, domain in site_domains.items()
+        if domain
+    }
     examined = 0
     for sub in ("active", "deferred", "maildrop"):
         directory = queue_dir / sub
@@ -257,8 +261,8 @@ def audit_mail_queue(
                 continue
             examined += 1
             content = _read_text(path).lower()
-            for site, domain in domains.items():
-                if domain in content:
+            for site, pattern in domains.items():
+                if pattern.search(content):
                     counts[site] += 1
     findings: list[HostFinding] = []
     for site, count in counts.items():
@@ -405,11 +409,11 @@ def _site_domain(site_dir: Path) -> str:
 def _site_roots(virtual_root: Path) -> list[tuple[str, Path]]:
     roots: list[tuple[str, Path]] = []
     for site_dir in sorted(virtual_root.glob("site*")):
-        if not _SITE_RE.match(site_dir.name):
+        if not _SITE_RE.match(site_dir.name) or site_dir.is_symlink() or not site_dir.is_dir():
             continue
         for layer in ("fst", "shadow"):
             candidate = site_dir / layer
-            if candidate.is_dir():
+            if candidate.is_dir() and not candidate.is_symlink():
                 roots.append((site_dir.name, candidate))
                 break
     return roots
@@ -418,16 +422,66 @@ def _site_roots(virtual_root: Path) -> list[tuple[str, Path]]:
 def _site_uids(virtual_root: Path) -> dict[int, str]:
     uids: dict[int, str] = {}
     for site_dir in sorted(virtual_root.glob("site*")):
-        if not _SITE_RE.match(site_dir.name):
+        if not _SITE_RE.match(site_dir.name) or site_dir.is_symlink() or not site_dir.is_dir():
             continue
         for layer in ("fst", "shadow"):
+            candidate = site_dir / layer
+            if candidate.is_symlink():
+                continue
             try:
-                uid = (site_dir / layer).stat().st_uid
+                uid = candidate.stat().st_uid
             except OSError:
                 continue
             uids[uid] = site_dir.name
             break
     return uids
+
+
+def audit_ld_preload(preload_file: Path = Path("/etc/ld.so.preload")) -> list[HostFinding]:
+    """Detecta entradas en /etc/ld.so.preload (persistencia de rootkits userland)."""
+    if not preload_file.exists() or preload_file.is_symlink() or not preload_file.is_file():
+        return []
+    findings: list[HostFinding] = []
+    for number, line in enumerate(_read_text(preload_file).splitlines(), 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        findings.append(
+            HostFinding(
+                section="rootkit",
+                rule_id="A360-HOST-LD-PRELOAD",
+                severity=Severity.CRITICAL,
+                detail=f"{preload_file}:{number}: {stripped[:180]}",
+                path=str(preload_file),
+            )
+        )
+    return findings
+
+
+def audit_uid_zero_accounts(passwd_file: Path = Path("/etc/passwd")) -> list[HostFinding]:
+    """Detecta cuentas adicionales con UID 0 distintas de root."""
+    if not passwd_file.is_file() or passwd_file.is_symlink():
+        return []
+    findings: list[HostFinding] = []
+    for line in _read_text(passwd_file).splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        parts = stripped.split(":")
+        if len(parts) < 3:
+            continue
+        name, _, uid_raw = parts[0], parts[1], parts[2]
+        if uid_raw == "0" and name != "root":
+            findings.append(
+                HostFinding(
+                    section="accounts",
+                    rule_id="A360-HOST-UID-ZERO",
+                    severity=Severity.CRITICAL,
+                    detail=f"cuenta inesperada con UID 0: {name}",
+                    path=str(passwd_file),
+                )
+            )
+    return findings
 
 
 def run_host_audit(
@@ -437,6 +491,8 @@ def run_host_audit(
     queue_dir: str | Path = "/var/spool/postfix",
     cron_dirs: Iterable[str | Path] | None = None,
     mail_threshold: int = 50,
+    preload_file: str | Path = "/etc/ld.so.preload",
+    passwd_file: str | Path = "/etc/passwd",
 ) -> HostAuditReport:
     """Ejecuta las auditorías de post-explotación de solo lectura y agrega el resultado."""
     base = Path(virtual_root)
@@ -462,6 +518,9 @@ def run_host_audit(
     suid_findings = audit_suid_files(roots)
     report.findings.extend(suid_findings)
     report.inventory["suid_files"] = len(suid_findings)
+
+    report.findings.extend(audit_ld_preload(Path(preload_file)))
+    report.findings.extend(audit_uid_zero_accounts(Path(passwd_file)))
 
     domains = {site: _site_domain(base / site) for site, _root in roots}
     mail_findings, mail_counts = audit_mail_queue(

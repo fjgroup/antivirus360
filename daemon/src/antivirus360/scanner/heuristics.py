@@ -164,6 +164,50 @@ _PHP_RULES: tuple[tuple[str, re.Pattern[str], str, Severity, Remediation, str], 
         Remediation.REVIEW,
         "Común en malware para ocultar fallos, pero también en código legítimo.",
     ),
+    (
+        "A360-PHP-CALLBACK-RCE",
+        re.compile(
+            rf"\b(?:array_map|array_filter|array_walk|usort|uasort|uksort|call_user_func|call_user_func_array|register_shutdown_function)\s*\([^;]{{0,200}}{_SUPERGLOBAL}",
+            re.IGNORECASE | re.DOTALL,
+        ),
+        "Ejecución por callback con entrada del usuario",
+        Severity.CRITICAL,
+        Remediation.SURGICAL,
+        "Permite ejecutar funciones arbitrarias evadiendo filtros de eval()/system().",
+    ),
+    (
+        "A360-PHP-INPUT-STREAM-EVAL",
+        re.compile(
+            r"\b(?:eval|assert|include|require)(?:_once)?\s*\(?[^;]{0,160}php://input",
+            re.IGNORECASE | re.DOTALL,
+        ),
+        "Ejecución o inclusión directa desde php://input",
+        Severity.CRITICAL,
+        Remediation.SURGICAL,
+        "Lee y ejecuta el cuerpo HTTP bruto sin usar $_POST.",
+    ),
+    (
+        "A360-PHP-PHAR-UNSERIALIZE",
+        re.compile(
+            r"phar://[^;]{0,200}(?:file_exists|is_file|fopen|file_get_contents|unlink|unserialize)",
+            re.IGNORECASE | re.DOTALL,
+        ),
+        "Posible deserialización PHAR",
+        Severity.HIGH,
+        Remediation.REVIEW,
+        "El wrapper phar:// puede disparar deserialización de objetos maliciosos.",
+    ),
+    (
+        "A360-PHP-MAILER-SPAM",
+        re.compile(
+            rf"\b(?:mb_send_mail|mail)\s*\([^;]{{0,200}}{_SUPERGLOBAL}",
+            re.IGNORECASE | re.DOTALL,
+        ),
+        "Envío de correo controlado por entrada HTTP",
+        Severity.HIGH,
+        Remediation.REVIEW,
+        "Patrón habitual en mailers de spam subidos en sitios comprometidos.",
+    ),
 )
 
 # Ventanas acotadas dentro de la misma sentencia ([^;]): precisión y rendimiento.
@@ -616,6 +660,29 @@ def scan_js(text: str) -> list[Finding]:
             findings.append(
                 _make(rule_id, title, severity, remediation, _line_at(text, match.start()), _snippet(text, match.start()))
             )
+    if (
+        re.search(
+            r"(?:new\s+Image\s*\(\s*\)\.src\s*=|navigator\.sendBeacon\s*\(|fetch\s*\(|XMLHttpRequest)",
+            text,
+            re.IGNORECASE,
+        )
+        and re.search(
+            r"(?:card_number|cc_number|ccnum|cvc|cvv|exp_year|billing_card)",
+            text,
+            re.IGNORECASE,
+        )
+    ):
+        findings.append(
+            _make(
+                "A360-JS-FORM-GRABBER",
+                "Posible skimmer de tarjetas o form-grabber",
+                Severity.CRITICAL,
+                Remediation.REVIEW,
+                1,
+                _snippet(text, 0),
+                "Combina lectura de campos de tarjeta con exfiltración por red.",
+            )
+        )
     findings.extend(_redirect_findings(text, "js"))
     return findings
 

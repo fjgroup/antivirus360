@@ -54,7 +54,7 @@ def _wordpress(root: Path) -> list[DbCredential]:
     candidates = [root / "wp-config.php"] + list(root.glob("*/wp-config.php"))
     out: list[DbCredential] = []
     for path in candidates:
-        if not path.is_file():
+        if not _safe_config_file(path, root):
             continue
         text = _read(path)
         values = {key: value for key, value in _WP_DEFINE.findall(text)}
@@ -81,7 +81,7 @@ def _joomla(root: Path) -> list[DbCredential]:
     candidates = [root / "configuration.php"] + list(root.glob("*/configuration.php"))
     out: list[DbCredential] = []
     for path in candidates:
-        if not path.is_file():
+        if not _safe_config_file(path, root):
             continue
         text = _read(path)
         values = {key: value for key, value in _JOOMLA.findall(text)}
@@ -107,7 +107,7 @@ def _moodle(root: Path) -> list[DbCredential]:
     candidates = [root / "config.php"] + list(root.glob("*/config.php"))
     out: list[DbCredential] = []
     for path in candidates:
-        if not path.is_file():
+        if not _safe_config_file(path, root):
             continue
         text = _read(path)
         values = {key: value for key, value in _MOODLE.findall(text)}
@@ -133,14 +133,19 @@ def _laravel(root: Path) -> list[DbCredential]:
     candidates = [root / ".env"] + list(root.glob("*/.env"))
     out: list[DbCredential] = []
     for path in candidates:
-        if not path.is_file():
+        if not _safe_config_file(path, root):
             continue
         values = {key: value.strip().strip('"').strip("'") for key, value in _ENV.findall(_read(path))}
         if not values.get("DATABASE"):
             continue
         host, port = _split_host(values.get("HOST", "127.0.0.1"))
         if values.get("PORT"):
-            port = int(values["PORT"])
+            try:
+                parsed_port = int(values["PORT"])
+                if 1 <= parsed_port <= 65535:
+                    port = parsed_port
+            except ValueError:
+                pass
         out.append(
             DbCredential(
                 cms="laravel",
@@ -153,6 +158,17 @@ def _laravel(root: Path) -> list[DbCredential]:
             )
         )
     return out
+
+
+def _safe_config_file(path: Path, root: Path) -> bool:
+    try:
+        if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
+            return False
+        base = root.resolve(strict=False)
+        resolved = path.resolve(strict=False)
+        return resolved.is_relative_to(base)
+    except OSError:
+        return False
 
 
 def _read(path: Path) -> str:

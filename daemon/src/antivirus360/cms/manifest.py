@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ALGORITHM = "sha256"
+MAX_MEMBER_BYTES = 64 * 1024 * 1024
 
 
 @dataclass
@@ -26,17 +27,36 @@ class TreeReport:
         return {"modified": self.modified, "missing": self.missing, "extra": self.extra}
 
 
+def _hash_stream(stream) -> str | None:
+    digest = hashlib.sha256()
+    total = 0
+    while True:
+        chunk = stream.read(65536)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > MAX_MEMBER_BYTES:
+            return None
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
 def build_manifest_from_archive(archive: str | Path, strip_prefix: str | None = None) -> dict[str, str]:
     """Hash every regular file of an official package (tar.gz/zip)."""
     path = Path(archive)
     manifest: dict[str, str] = {}
     if path.suffix.lower() == ".zip":
         with zipfile.ZipFile(path) as bundle:
-            for name in bundle.namelist():
-                relative = _normalize(name, strip_prefix)
-                if not relative or name.endswith("/"):
+            for info in bundle.infolist():
+                if info.is_dir():
                     continue
-                manifest[relative] = hashlib.sha256(bundle.read(name)).hexdigest()
+                relative = _normalize(info.filename, strip_prefix)
+                if not relative or info.filename.endswith("/"):
+                    continue
+                with bundle.open(info, "r") as member:
+                    hashed = _hash_stream(member)
+                if hashed is not None:
+                    manifest[relative] = hashed
         return manifest
     with tarfile.open(path, "r:*") as bundle:
         for member in bundle.getmembers():
@@ -48,7 +68,9 @@ def build_manifest_from_archive(archive: str | Path, strip_prefix: str | None = 
             extracted = bundle.extractfile(member)
             if extracted is None:
                 continue
-            manifest[relative] = hashlib.sha256(extracted.read()).hexdigest()
+            hashed = _hash_stream(extracted)
+            if hashed is not None:
+                manifest[relative] = hashed
     return manifest
 
 
@@ -82,10 +104,10 @@ def verify_tree(
     missing: list[str] = []
 
     for relative, expected in sorted(manifest.items()):
-        if _ignored(relative, ignore_prefixes):
+        if not _is_safe_relative(relative) or _ignored(relative, ignore_prefixes):
             continue
         path = base / relative
-        if not path.is_file():
+        if _has_symlink(base, relative) or not path.is_file():
             missing.append(relative)
             continue
         if sha256_file(path) != expected:
@@ -122,6 +144,22 @@ def _normalize(name: str, strip_prefix: str | None) -> str:
     if strip_prefix and parts and parts[0] == strip_prefix:
         parts = parts[1:]
     return "/".join(parts)
+
+
+def _is_safe_relative(relative: str) -> bool:
+    if not relative or relative.startswith(("/", "\\")) or "\\" in relative or "\x00" in relative:
+        return False
+    parts = relative.split("/")
+    return all(part not in ("", ".", "..") for part in parts)
+
+
+def _has_symlink(root: Path, relative: str) -> bool:
+    current = root
+    for part in relative.split("/"):
+        current = current / part
+        if current.is_symlink():
+            return True
+    return False
 
 
 def _ignored(relative: str, prefixes: tuple[str, ...]) -> bool:

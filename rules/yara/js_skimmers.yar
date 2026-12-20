@@ -113,7 +113,41 @@ rule A360_JS_Crypto_Skimmer
         $a = "card_number" nocase
         $b = "cc_number" nocase
         $c = "cvc" nocase
-        $exfil = /new\s+Image\s*\(\s*\)\.src\s*=/ nocase
+        $d = "cvv" nocase
+        $e = "ccnum" nocase
+        $exfil_img = /new\s+Image\s*\(\s*\)\.src\s*=/ nocase
+        $exfil_net = /(navigator\.sendBeacon\s*\(|fetch\s*\(|XMLHttpRequest)/ nocase
     condition:
-        $exfil and any of ($a, $b, $c)
+        ($exfil_img or $exfil_net) and any of ($a, $b, $c, $d, $e)
 }
+
+rule A360_JS_Remote_Script_Inject_Obfuscated
+{
+    meta:
+        description = "Obfuscated dynamic external script injection"
+        severity = "high"
+        remediation = "review"
+        family = "magecart"
+    strings:
+        $create = /createElement\s*\(\s*['"]script['"]\s*\)/ nocase
+        $obf = /(atob\s*\(|String\.fromCharCode\s*\(|unescape\s*\()/ nocase
+        $append = /(appendChild|insertBefore|head\.append)/ nocase
+    condition:
+        $create and $obf and $append
+}
+
+rule A360_JS_WebSocket_Keylogger_Skimmer
+{
+    meta:
+        description = "WebSocket exfiltration paired with password or payment input listeners"
+        severity = "critical"
+        remediation = "review"
+        family = "magecart"
+    strings:
+        $ws = /new\s+WebSocket\s*\(\s*['"]wss?:\/\// nocase
+        $field = /(input\[type=['"]password['"]|card_number|cc_number|cvv|cvc)/ nocase
+        $send = /\.send\s*\(/ nocase
+    condition:
+        $ws and $field and $send
+}
+

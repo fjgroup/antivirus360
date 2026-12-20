@@ -12,12 +12,43 @@ _LAYERS = ("shadow", "fst")
 def resolve_within(path: str | Path, root: str | Path) -> Path:
     """Resuelve ``path`` y exige que quede dentro de ``root`` sin symlinks.
 
-    Comprueba que el destino real no escape de ``root`` y que ningún
-    componente del camino resuelto sea un enlace simbólico. La escritura
+    Comprueba primero los componentes de la ruta sin resolver enlaces para
+    detectar symlinks que apunten a otro lugar dentro del mismo ``root``, y
+    después exige que el destino real tampoco escape de ``root``. La escritura
     atómica final vuelve a abrir el directorio padre con ``O_NOFOLLOW`` para
     cerrar la ventana TOCTOU entre esta validación y el rename.
     """
     base = Path(root).resolve(strict=False)
+    raw = Path(os.path.abspath(str(path)))
+    base_abs = Path(os.path.abspath(str(root)))
+    if not raw.is_relative_to(base_abs):
+        # Si base difiere por symlink del sistema (p. ej. /var -> /private/var),
+        # permitimos el caso resuelto solo cuando la cola relativa no contiene symlinks.
+        candidate = Path(path).resolve(strict=False)
+        try:
+            rel_resolved = candidate.relative_to(base)
+        except ValueError as exc:
+            raise ValueError(f"{path} queda fuera de {root}") from exc
+        if raw.is_symlink():
+            raise ValueError(f"componente symlink no permitido: {raw}")
+        current = base
+        for part in rel_resolved.parts:
+            current = current / part
+            if current.is_symlink():
+                raise ValueError(f"componente symlink no permitido: {current}")
+            if not current.exists():
+                break
+        return candidate
+
+    raw_rel = raw.relative_to(base_abs)
+    current = base_abs
+    for part in raw_rel.parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"componente symlink no permitido: {current}")
+        if not current.exists():
+            break
+
     candidate = Path(path).resolve(strict=False)
     try:
         relative = candidate.relative_to(base)
@@ -60,9 +91,14 @@ def site_webroots(virtual_root: str | Path = "/home/virtual") -> list[tuple[str,
     base = Path(virtual_root)
     out: list[tuple[str, Path]] = []
     for site_dir in sorted(base.glob("site*")):
+        if not _SITE_RE.match(site_dir.name) or site_dir.is_symlink() or not site_dir.is_dir():
+            continue
         for layer in ("fst", "shadow"):
-            www = site_dir / layer / "var" / "www"
-            if www.is_dir():
+            layer_dir = site_dir / layer
+            if layer_dir.is_symlink():
+                continue
+            www = layer_dir / "var" / "www"
+            if not www.is_symlink() and www.is_dir():
                 out.append((site_dir.name, www))
                 break
     return out

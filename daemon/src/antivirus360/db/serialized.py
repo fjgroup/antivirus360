@@ -15,6 +15,7 @@ from typing import Any, Callable
 
 MAX_DEPTH = 64
 MAX_STRING = 10 * 1024 * 1024
+MAX_ELEMENTS = 100_000
 
 
 class SerializationError(ValueError):
@@ -162,15 +163,21 @@ class _Parser:
             return raw == b"1"
         if kind == b"i":
             self._expect(b":")
-            return int(self._read_until(b";"))
+            return self._parse_int(b";")
         if kind == b"d":
             self._expect(b":")
-            return float(self._read_until(b";"))
+            raw = self._read_until(b";")
+            try:
+                return float(raw)
+            except ValueError as exc:
+                raise SerializationError("flotante inválido") from exc
         if kind == b"s":
             return self._parse_string()
         if kind == b"a":
             self._expect(b":")
-            count = int(self._read_until(b":"))
+            count = self._parse_int(b":")
+            if count < 0 or count > MAX_ELEMENTS:
+                raise SerializationError("número de elementos inválido")
             self._expect(b"{")
             out: dict[Any, Any] = {}
             for _ in range(count):
@@ -186,13 +193,20 @@ class _Parser:
             return self._parse_enum()
         if kind in (b"r", b"R"):
             self._expect(b":")
-            target = int(self._read_until(b";"))
+            target = self._parse_int(b";")
             return PhpReference(kind.decode("ascii"), target)
         raise SerializationError(f"tipo no soportado: {kind!r}")
 
+    def _parse_int(self, terminator: bytes) -> int:
+        raw = self._read_until(terminator)
+        try:
+            return int(raw)
+        except ValueError as exc:
+            raise SerializationError("entero inválido") from exc
+
     def _parse_string(self) -> str:
         self._expect(b":")
-        length = int(self._read_until(b":"))
+        length = self._parse_int(b":")
         if length < 0 or length > MAX_STRING:
             raise SerializationError("longitud de cadena inválida")
         self._expect(b'"')
@@ -205,12 +219,19 @@ class _Parser:
 
     def _parse_object(self, depth: int) -> PhpObject:
         self._expect(b":")
-        name_len = int(self._read_until(b":"))
+        name_len = self._parse_int(b":")
+        if name_len < 0 or name_len > MAX_STRING:
+            raise SerializationError("longitud de clase inválida")
         self._expect(b'"')
-        name = self.data[self.pos : self.pos + name_len].decode("utf-8", "surrogateescape")
+        raw_name = self.data[self.pos : self.pos + name_len]
+        if len(raw_name) != name_len:
+            raise SerializationError("nombre de clase truncado")
+        name = raw_name.decode("utf-8", "surrogateescape")
         self.pos += name_len
         self._expect(b'":')
-        count = int(self._read_until(b":"))
+        count = self._parse_int(b":")
+        if count < 0 or count > MAX_ELEMENTS:
+            raise SerializationError("número de propiedades inválido")
         self._expect(b"{")
         props: dict[Any, Any] = {}
         for _ in range(count):
@@ -221,12 +242,17 @@ class _Parser:
 
     def _parse_custom(self) -> PhpCustom:
         self._expect(b":")
-        name_len = int(self._read_until(b":"))
+        name_len = self._parse_int(b":")
+        if name_len < 0 or name_len > MAX_STRING:
+            raise SerializationError("longitud de clase inválida")
         self._expect(b'"')
-        name = self.data[self.pos : self.pos + name_len].decode("utf-8", "surrogateescape")
+        raw_name = self.data[self.pos : self.pos + name_len]
+        if len(raw_name) != name_len:
+            raise SerializationError("nombre de clase truncado")
+        name = raw_name.decode("utf-8", "surrogateescape")
         self.pos += name_len
         self._expect(b'":')
-        payload_len = int(self._read_until(b":"))
+        payload_len = self._parse_int(b":")
         if payload_len < 0 or payload_len > MAX_STRING:
             raise SerializationError("longitud de payload inválida")
         self._expect(b"{")
@@ -239,7 +265,7 @@ class _Parser:
 
     def _parse_enum(self) -> PhpEnum:
         self._expect(b":")
-        length = int(self._read_until(b":"))
+        length = self._parse_int(b":")
         if length < 0 or length > MAX_STRING:
             raise SerializationError("longitud de enum inválida")
         self._expect(b'"')
