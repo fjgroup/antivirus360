@@ -299,7 +299,7 @@ def test_update_schedules_git_pull_and_install(tmp_path: Path, monkeypatch) -> N
         assert response["ok"], response
         assert calls and calls[0][0] == "systemd-run"
         script = calls[0][-1]
-        assert "git pull --ff-only origin main" in script
+        assert "git pull --ff-only origin -- main" in script
         assert str(repo / "deploy" / "install.sh") in script
         assert response["data"]["log"] == "journalctl -u antivirus360-update"
     finally:
@@ -316,7 +316,7 @@ def test_update_rejects_missing_repo(tmp_path: Path, monkeypatch) -> None:
     try:
         response = daemon.dispatch({"cmd": "update"}, peer_uid=0)
         assert not response["ok"]
-        assert "no se encontró" in response["error"]
+        assert "repositorio inválido" in response["error"]
     finally:
         daemon.state.close()
 

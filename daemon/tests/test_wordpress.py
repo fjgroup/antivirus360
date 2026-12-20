@@ -255,7 +255,13 @@ def test_download_package_tries_localized_then_falls_back(tmp_path: Path, monkey
     seen: list[str] = []
 
     class Response:
-        def read(self) -> bytes:
+        def __init__(self) -> None:
+            self._sent = False
+
+        def read(self, size: int = -1) -> bytes:
+            if self._sent:
+                return b""
+            self._sent = True
             return b"tarball"
 
         def __enter__(self) -> "Response":

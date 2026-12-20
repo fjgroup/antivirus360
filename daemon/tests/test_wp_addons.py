@@ -25,8 +25,9 @@ class FakeResponse:
     def __exit__(self, *exc_info: object) -> bool:
         return False
 
-    def read(self) -> bytes:
-        return self.payload
+    def read(self, size: int = -1) -> bytes:
+        data, self.payload = self.payload, b""
+        return data
 
 
 def _plugin(root: Path, slug: str = "foo", version: str = "1.2.3") -> Path:
